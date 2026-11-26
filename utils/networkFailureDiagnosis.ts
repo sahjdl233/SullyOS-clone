@@ -24,6 +24,7 @@ import {
     identifyApplicationErrorSource,
     identifyNetworkRequestSource,
     readCompactBuildString,
+    redactRelayTokensInText,
     sanitizeUrlForLog,
     type ConfiguredEndpointSnapshot,
     type NetworkRequestIdentity,
@@ -263,7 +264,7 @@ export const formatFetchFailureHeadline = (ctx: FetchFailureContext): string => 
     };
     const dur = typeof ctx.durationMs === 'number' ? ` · ${ctx.durationMs}ms` : '';
     const bgTag = ctx.backgroundedDuringRequest && kind !== 'aborted' ? ' · 期间切过后台' : '';
-    const rawMsg = message || 'Fetch Failed';
+    const rawMsg = redactRelayTokensInText(message || 'Fetch Failed');
     return `${method} ${compactTarget} ${kindLabel[kind]}: ${rawMsg}${dur}${bgTag}`;
 };
 
@@ -369,7 +370,7 @@ export const buildFetchFailureDetail = (
     lines.push(`URL: ${safeUrl}`);
     const durationText = typeof ctx.durationMs === 'number' ? ` · 失败于 ${ctx.durationMs}ms` : '';
     lines.push(`请求: ${method}${durationText}`);
-    lines.push(`错误: ${name}: ${message}`);
+    lines.push(`错误: ${name}: ${redactRelayTokensInText(message)}`);
     if (ctx.responseHeadersReceived) {
         const hdr = ctx.responseHeadersReceived;
         const ctText = hdr.contentType ? ` (${hdr.contentType})` : '';
@@ -644,6 +645,7 @@ const buildAttributionContext = (
 };
 
 export interface BuildFetchFailureSystemLogInput {
+    identity?: NetworkRequestIdentity;
     id?: string;
     timestamp?: number;
     url: string;
@@ -677,7 +679,7 @@ export const buildFetchFailureSystemLog = (input: BuildFetchFailureSystemLogInpu
     const ts = input.timestamp ?? Date.now();
     const id = input.id || `log-${ts}-${Math.random().toString(36).slice(2, 8)}`;
     const method = (input.method || 'GET').toUpperCase();
-    const identity = identifyNetworkRequestSource({
+    const identity = input.identity ?? identifyNetworkRequestSource({
         url: input.url,
         method,
         headers: input.headers,
@@ -817,7 +819,7 @@ export const buildHttpErrorSystemLog = (input: BuildHttpErrorSystemLogInput): Sy
         : '';
     const shortErr = input.unreadableBody
         ? '响应体无法读取'
-        : (relayNote || extractShortHttpErrorMessage(input.responseText, input.status));
+        : redactRelayTokensInText(relayNote || extractShortHttpErrorMessage(input.responseText, input.status));
     const modelPart = identity.model ? ` · ${identity.model}` : '';
     const durPart = typeof input.durationMs === 'number' ? ` · ${input.durationMs}ms` : '';
 
@@ -847,7 +849,7 @@ export const buildHttpErrorSystemLog = (input: BuildHttpErrorSystemLogInput): Sy
     if (input.caller) detailLines.push(`调用入口: ${input.caller}`);
 
     if (!input.unreadableBody && input.responseText !== undefined) {
-        detailLines.push(`Response: ${input.responseText.slice(0, 600)}`);
+        detailLines.push(`Response: ${redactRelayTokensInText(input.responseText).slice(0, 600)}`);
     }
 
     if (typeof input.body === 'string' && input.body.trim().startsWith('{')) {
@@ -908,6 +910,46 @@ export const buildHttpErrorSystemLog = (input: BuildHttpErrorSystemLogInput): Sy
     };
 };
 
+/** A caller with known attribution can supply a safe message for the self-check and its export. */
+export class ApplicationErrorReport {
+    constructor(
+        readonly source: string,
+        readonly advice: NonNullable<SystemLog['advice']>,
+        readonly context: SystemLogContext,
+    ) {}
+    toString() { return this.advice.title + '\n' + this.advice.action; }
+}
+
+type ErrorLike = { name: string; message: string; stack?: string };
+// DOMException / 跨 realm 的报错不一定过得了 instanceof Error，按形状认。
+const isErrorLike = (value: unknown): value is ErrorLike =>
+    value instanceof Error || (!!value && typeof value === 'object'
+        && typeof (value as ErrorLike).name === 'string' && typeof (value as ErrorLike).message === 'string');
+
+/**
+ * console.error 的参数 → 日志正文与堆栈。
+ * 对象参数（如 `log.error('…', { messageId, error })`）只取出直接挂在上面的报错，其余字段不展开：
+ * 这份日志所有用户都能复制外发，整个序列化会把聊天内容、配置一起带出去。
+ */
+export const describeConsoleErrorArgs = (args: unknown[]): { message: string; stacks: string } => {
+    const errors: ErrorLike[] = [];
+    const message = args.map((arg) => {
+        if (isErrorLike(arg)) {
+            errors.push(arg);
+            return arg.message;
+        }
+        if (arg && typeof arg === 'object') {
+            const nested = Object.values(arg).filter(isErrorLike);
+            if (nested.length) {
+                errors.push(...nested);
+                return nested.map(e => `${e.name}: ${e.message}`).join('; ');
+            }
+        }
+        return String(arg);
+    }).join(' ');
+    return { message, stacks: errors.map(e => e.stack || '').filter(Boolean).join('\n') };
+};
+
 export const buildConsoleErrorSystemLog = (input: {
     id?: string;
     timestamp?: number;
@@ -915,13 +957,14 @@ export const buildConsoleErrorSystemLog = (input: {
     stacks?: string;
     caller?: string;
     ambientMeta?: ApiCallMeta;
+    report?: ApplicationErrorReport;
     advice?: { title: string; action: string };
 }): SystemLog => {
     const ts = input.timestamp ?? Date.now();
     const id = input.id || `log-${ts}-${Math.random().toString(36).slice(2, 8)}`;
-    const source = identifyApplicationErrorSource(input.message, input.ambientMeta, input.caller);
+    const source = input.report?.source ?? identifyApplicationErrorSource(input.message, input.ambientMeta, input.caller);
     const detailParts: string[] = [];
-    if (input.ambientMeta && (input.ambientMeta.appName || input.ambientMeta.charName)) {
+    if (!input.report && input.ambientMeta && (input.ambientMeta.appName || input.ambientMeta.charName)) {
         const where = [
             input.ambientMeta.appName ? `界面=${input.ambientMeta.appName}` : '',
             input.ambientMeta.charName ? `当前角色=${input.ambientMeta.charName}` : '',
@@ -931,20 +974,22 @@ export const buildConsoleErrorSystemLog = (input: {
     if (input.caller) {
         detailParts.push(`调用入口: ${input.caller}`);
     }
-    detailParts.push(input.stacks || input.message);
+    const safeMessage = redactRelayTokensInText(input.message);
+    const safeStacks = input.stacks ? redactRelayTokensInText(input.stacks) : undefined;
+    detailParts.push(safeStacks || safeMessage);
 
     return {
-        ...(input.advice ? { advice: input.advice } : {}),
+        advice: input.report?.advice ?? input.advice,
         id,
         timestamp: ts,
         time: formatDiagnosticTimestamp(ts),
         type: 'error',
         source,
-        message: input.message.slice(0, 160),
+        message: safeMessage.slice(0, 160),
         context: {
             build: readCompactBuildString(),
             failureKind: 'console-error',
-            ...buildAttributionContext(undefined, input.ambientMeta),
+            ...(input.report?.context ?? buildAttributionContext(undefined, input.ambientMeta)),
             ...(input.caller ? { caller: input.caller } : {}),
         },
         detail: detailParts.join('\n'),

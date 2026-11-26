@@ -77,6 +77,7 @@ export const MIRRORED_KEYS: readonly string[] = [
     'aetheros.mcd.mcpEnabled',
     'aetheros.mcp.servers',
     'aetheros.mcp.useNativeTools',
+    'aetheros.mcp.allowCloudDestructive',
     // 音乐登录、播放队列与自创专辑
     'sully_music_cfg_v1',
     'sully_music_state_v1',
@@ -130,6 +131,7 @@ export const MIRRORED_KEYS: readonly string[] = [
     'sullyos_update_user_spaces_v1_seen',
     'sullyos_update_20261115_amsg2_seen',
     'sullyos_update_20261115_support_seen',
+    'sullyos_update_20261119_help_stickers_seen',
     'sullyos_update_2026_10_home3d_beta_seen',
     'sullyos_update_2026_09_small_updates_seen',
     'sullyos_user_holidays_intro_v1',
