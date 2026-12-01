@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
-  "versionCode": 30524,
-  "versionName": "3.5.24",
-  "apkUrl": "https://github.com/qegj567-cloud/SullyOS/releases/download/android-v3.5.24/SullyOS-Android-v3.5.24.apk",
-  "sha256": "710383724ebe2ca507b3ac5d4c29ddf7956335cd12888a224058a937522c6bf3",
-  "sizeBytes": 103921851,
-  "publishedAt": "2026-11-26T06:34:52Z",
+  "versionCode": 30532,
+  "versionName": "3.5.32",
+  "apkUrl": "https://github.com/qegj567-cloud/SullyOS/releases/download/android-v3.5.32/SullyOS-Android-v3.5.32.apk",
+  "sha256": "09bb897b062add3db5711bcf7de1e7ece9d2b9abe3dd063f3cb801a34e66b629",
+  "sizeBytes": 111781265,
+  "publishedAt": "2026-11-30T20:06:29Z",
   "releaseNotes": [
-    "安卓主 API 支持 OpenAI 兼容 HTTPS 地址的模型列表与非流式聊天原生直连，不限域名",
-    "需要直连时关闭主 API 的流式开关并保存；网页版、流式及主动消息 2.0 云端调用保持原方式",
-    "沿用原包名与正式签名，可覆盖升级保留数据"
+    "十一月开屏感谢信和致谢名录加入月报与工作手记。群聊历史和话题摘要可查看日期，正式版兼容金丝雀的字体与媒体备份。",
+    "金丝雀加入群聊小游戏，优化桌面组件尺寸选择，并修复连续发送多张原图时的回复问题。",
+    "补齐安卓 WebView 录音权限，接入系统闹钟。沿用原签名，可直接覆盖安装。"
   ]
 }
