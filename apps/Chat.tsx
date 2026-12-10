@@ -1,10 +1,12 @@
 import ChatRecordManager from '../components/chat/ChatRecordManager';
 import { buildChatRerollPrompt } from '../utils/chatRerollPrompt';
+import { findAppLock, readAppLocks } from '../utils/appLock';
 import { clearLocationPin } from '../utils/userLocation';
 import {avatarFrameLayer} from '../utils/avatarFrameTarget';
 import ChatRuntimeStyle from '../components/chat/ChatRuntimeStyle';
 import { ChatSubtitleLayer } from '../components/chat/ChatSubtitleLayer';
 import { readChatTranslationStyle, readSubtitleSettings, saveSubtitleSettings, type ChatTranslationStyle } from '../utils/chatTranslationStyle';
+import { isSavedFontId } from '../utils/fontLibrary';
 import { subscribePageForeground } from '../utils/pageForeground';
 import {homePhoneAppearance,HOME_PHONE_BUBBLES} from './room3d/homePhoneAppearance';
 
@@ -33,6 +35,7 @@ import { safeResponseJson, extractContent } from '../utils/safeApi';
 import { buildChatFineTuneCss, mergeChatFineTune } from '../utils/chatFineTuneCss';
 import TokenImg from '../components/os/TokenImg';
 import { isScheduleFeatureOn, isScheduleGeneratingFor, requestDailySchedule, SCHEDULE_LANDED_EVENT, subscribeScheduleGenerating, type ScheduleLandedEventDetail } from '../utils/scheduleGenerator';
+import { CONTRACT_APPOINTMENTS_CHANGED } from '../utils/contractAppointments';
 import { getDailyScheduleForChar } from '../utils/dailySchedule';
 import { useLocalDateKey } from '../hooks/useLocalDateKey';
 import { resolveCharTimeZone } from '../utils/timezone';
@@ -68,10 +71,12 @@ import {ChatTrialControls, type ChatDecorationTrial} from '../components/chat/Ch
 import ChatAppearanceWardrobe from '../components/chat/ChatAppearanceWardrobe';
 import ChatInputArea from '../components/chat/ChatInputArea';
 import ConfirmDialog from '../components/os/ConfirmDialog';
+import Checkbox from '../components/os/Checkbox';
 import SelfHarmNoticeCard from '../components/chat/SelfHarmNoticeCard';
 import { dismissSelfHarmNotice, isSelfHarmNoticeDismissed, matchesSelfHarmIntent } from '../utils/selfHarmNotice';
 import { IS_IOS_PACKAGE } from '../utils/iosPackage';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
+import { claimLargeImageRoundNotice, LARGE_IMAGE_ROUND_NOTICE } from '../utils/chatImageBudget';
 import { loadChatInputPreferences, saveChatInputPreferences } from '../utils/chatInputPreferences';
 import InstantChatRouteNotice from '../components/chat/InstantChatRouteNotice';
 import { loadMusicPlaybackSnapshot } from '../context/MusicContext';
@@ -118,7 +123,7 @@ import { unlockWhiteboxAudio } from '../utils/whiteboxSound';
 import { useChatNotificationSound } from '../hooks/useChatNotificationSound';
 import { normalizeTranslationLangLabel, isTranslationLangPreset } from '../utils/translationLang';
 import { CharacterGroupFilterBar, filterCharactersByGroup, GROUP_FILTER_ALL } from '../components/character/CharacterGroupFilter';
-import { trackEvent, noteMessageSent } from '../utils/analytics';
+import { trackDiaryEvent, trackEvent, noteMessageSent } from '../utils/analytics';
 import { markAmsgStateDirty, markAmsgStateDirtyForAll } from '../utils/amsgStateSync';
 import { AMSG_INSTANT_CHAT_PENDING_EVENT, AMSG_INSTANT_CHAT_PENDING_LS_KEY, getInstantChatPending } from '../utils/amsgInstantChat';
 import { formatAmsgToolTrace } from '../utils/amsgToolTrace';
@@ -158,6 +163,7 @@ import type { CollaborationInstallableArtifact } from '../features/collaboration
 import {
     installableToCharacterPatch,
     installableToChatTheme,
+    installableToLauncherWidget,
     installableToThemePatch,
     installableToWorldbooks,
     validateInstallableArtifact,
@@ -172,6 +178,12 @@ const HISTORY_WINDOW_BATCH_SIZE = 30;
 /** 即时对话那一轮回复「推送陆续到齐」的宽限时间，也就是自动合成的补扫窗口有多长（见下面的 auto-TTS effect）。 */
 const INSTANT_VOICE_SCAN_WINDOW_MS = 30_000;
 
+// 确认框正文是一次性交出去的节点，勾选状态只能放在自己的组件里
+function DontRemindAgain({ onChange }: { onChange: (next: boolean) => void }) {
+    const [checked, setChecked] = useState(false);
+    return <Checkbox checked={checked} label="不再提示" onChange={next => { setChecked(next); onChange(next); }} />;
+}
+
 export interface HomePhoneChatProps {characterId:string;getContext:()=>string;onBack:()=>void}
 const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     const playChatNotificationSound = useChatNotificationSound();
@@ -181,7 +193,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     const { activeApp, characters, activeCharacterId: osActiveCharacterId, setActiveCharacterId, addCharacter, updateCharacter, updateUserProfile, apiConfig, updateApiConfig, apiPresets, availableModels, addApiPreset, closeApp, openApp, customThemes, addCustomTheme, removeCustomTheme, worldbooks, addWorldbook, updateTheme, saveAppearancePreset, addToast, showError, userProfile, lastMsgTimestamp, groups, characterGroups, clearUnread, unreadMessages, realtimeConfig, memoryPalaceConfig, updateMemoryPalaceConfig, remoteVectorConfig, syncEmotionApiToAllCharacters, theme: baseOsTheme, openDateWithChar } = useOS();
     const wardrobeCharacter = characters.find(c=>c.id===osActiveCharacterId) || characters[0];
     const [trial,setTrial] = useState<(ChatDecorationTrial & {ownerId:string}) | null>(null);
-    const liveTrial = !homePhone && activeApp===AppID.Chat && trial?.ownerId===wardrobeCharacter?.id && characters.some(c=>c.id===trial?.characterId) ? trial : null;
+    // 装扮试用能换一个角色预览聊天；那个角色的窗口被锁着时不给预览，否则锁被绕过、未读也会被清掉。
+    const liveTrial = !homePhone && activeApp===AppID.Chat && trial?.ownerId===wardrobeCharacter?.id && characters.some(c=>c.id===trial?.characterId) && !findAppLock(readAppLocks(),'chat',trial.characterId,Date.now()) ? trial : null;
     const activeCharacterId=homePhone?.characterId??liveTrial?.characterId??osActiveCharacterId;
     const savedCharacter = characters.find(c=>c.id===activeCharacterId) || characters[0];
     const char = useMemo(()=>liveTrial && savedCharacter ? {...savedCharacter,...liveTrial.patch} : savedCharacter,[savedCharacter,liveTrial]);
@@ -211,7 +224,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     const [showEntry, setShowEntry] = useState(false);
     const [input, setInput] = useState('');
     const [isInputFocused, setIsInputFocused] = useState(false);
-    const [showPanel, setShowPanel] = useState<'none' | 'actions' | 'emojis' | 'chars'>('none');
+    const [showPanel, setShowPanel] = useState<'none' | 'actions' | 'emojis' | 'chars' | 'voice'>('none');
     const [collaborationOpen, setCollaborationOpen] = useState(false);
     const [collaborationPreviewAssetId, setCollaborationPreviewAssetId] = useState<string | null>(null);
     const [calibrationTab, setCalibrationTab] = useState<CalibrationTab>('memory');
@@ -261,7 +274,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     // Reply Logic
     const [replyTarget, setReplyTarget] = useState<Message | null>(null);
 
-    const [modalType, setModalType] = useState<'none' | 'transfer' | 'chat-settings' | 'message-options' | 'edit-message' | 'delete-emoji' | 'delete-category' | 'add-category' | 'history-manager' | 'archive-settings' | 'archive-legacy-warning' | 'prompt-editor' | 'category-options' | 'category-visibility' | 'emoji-options' | 'rename-emoji' | 'rename-category' | 'schedule' | 'chrome-css' | 'chrome-sound' | 'memory-vectorize-confirm' | 'memory-vectorize-result'>('none');
+    const [modalType, setModalType] = useState<'none' | 'transfer' | 'chat-settings' | 'message-options' | 'edit-message' | 'delete-emoji' | 'delete-category' | 'add-category' | 'history-manager' | 'memory-line-calibration' | 'archive-settings' | 'archive-legacy-warning' | 'prompt-editor' | 'category-options' | 'category-visibility' | 'emoji-options' | 'rename-emoji' | 'rename-category' | 'schedule' | 'chrome-css' | 'chrome-sound' | 'memory-vectorize-confirm' | 'memory-vectorize-result'>('none');
     // 「聊天装扮」悬浮态：不走全屏 modal——圆气泡挂在聊天上，点开小面板边看真聊天边调。
     const [decorationTab, setDecorationTab] = useState<DecorationTab>('layout');
     // 切换角色时收掉装扮气泡：定制是 per-character 的，避免误改到下一个角色
@@ -276,6 +289,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     // 按角色判断（含云端在飞的那份）：聊天组件切角色时是复用的，共用一个标记会让下一个角色被跳过。
     const isScheduleGenerating = useSyncExternalStore(subscribeScheduleGenerating, () => isScheduleGeneratingFor(activeCharacterId), () => false);
     const [allHistoryMessages, setAllHistoryMessages] = useState<Message[]>([]);
+    const [historyLoadedFor, setHistoryLoadedFor] = useState<string | null>(null);
     const [transferAmt, setTransferAmt] = useState('');
     const [transferNote, setTransferNote] = useState('');
     const [settingsContextLimit, setSettingsContextLimit] = useState(500);
@@ -642,7 +656,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         if (!data) {
             // No voice data yet — trigger TTS generation (e.g. placeholder voice bar clicked)
             const msg = messages.find(m => m.id === msgId);
-            if (msg) handleManualTts(msg, false);
+            if (msg && !msg.metadata?.userVoice) handleManualTts(msg, false);
             return;
         }
         const audio = prepareChatAudio();
@@ -853,12 +867,13 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             if (!blob && stored?.remoteUrl) {
                 try { blob = await fetchBlobForShare(stored.remoteUrl, 'audio/mpeg'); } catch { /* 下面给出明确提示 */ }
             }
-            const fname = `${(char?.name || '语音').replace(/[\\/:*?"<>|]/g, '_')}_语音_${msg.id}.${blob?.type === 'audio/wav' ? 'wav' : 'mp3'}`;
+            const speaker = msg.role === 'user' ? '我' : (char?.name || '角色');
+            const fname = `${speaker.replace(/[\\/:*?"<>|]/g, '_')}_语音_${msg.id}.${blob?.type === 'audio/wav' ? 'wav' : 'mp3'}`;
             if (!blob) {
                 addToast('这条还没有可下载的语音', 'error');
                 return;
             }
-            const result = await shareOrDownloadBlob({ blob, fileName: fname, shareTitle: `${char?.name || '角色'}的语音` });
+            const result = await shareOrDownloadBlob({ blob, fileName: fname, shareTitle: `${speaker}的语音` });
             if (result === 'cancelled') return;
             addToast(result === 'shared' ? '已打开系统保存/分享' : '语音已开始下载', 'success');
             trackEvent('下载语音条');
@@ -879,7 +894,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 return;
             }
             let current: GeneratedVoiceData | VoiceData | undefined = voiceDataMap[msg.id];
-            if (!current) current = await handleManualTts(msg, false) || undefined;
+            if (!current && msg.role === 'assistant') current = await handleManualTts(msg, false) || undefined;
             if (!current) return;
             const stored = await DB.getMessageVoice(msg.id);
 
@@ -1267,9 +1282,21 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             const detail = (event as CustomEvent<ScheduleLandedEventDetail>).detail;
             if (detail?.charId === activeCharIdRef.current) setScheduleData(detail.schedule);
         };
+        let readVersion = 0;
+        const onAppointment = (event: Event) => {
+            const current = charRef.current;
+            if (!current || !isScheduleFeatureOn(current) || !(event as CustomEvent<{charIds: string[]}>).detail?.charIds.includes(current.id)) return;
+            const version = ++readVersion;
+            void getDailyScheduleForChar(current).then(schedule => {
+                if (version === readVersion && current.id === activeCharIdRef.current) setScheduleData(schedule);
+            }).catch(error => console.warn('刷新固定约定失败', error));
+        };
+        window.addEventListener(CONTRACT_APPOINTMENTS_CHANGED, onAppointment);
         window.addEventListener(SCHEDULE_CHANGE_EVENT, onScheduleChange);
         window.addEventListener(SCHEDULE_LANDED_EVENT, onScheduleLanded);
         return () => {
+            readVersion++;
+            window.removeEventListener(CONTRACT_APPOINTMENTS_CHANGED, onAppointment);
             window.removeEventListener(SCHEDULE_CHANGE_EVENT, onScheduleChange);
             window.removeEventListener(SCHEDULE_LANDED_EVENT, onScheduleLanded);
         };
@@ -1288,7 +1315,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         let current = true;
         getDailyScheduleForChar(char).then(existing => {
             if (!current) return;
-            if (!existing) {
+            if (!existing?.generatedAt) {
+                if (existing) setScheduleData(existing);
                 // Generate in background, don't block chat
                 generateDailySchedule(char, false);
             } else {
@@ -1311,13 +1339,24 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
 
     // Load all messages when history-manager modal opens
     useEffect(() => {
+        let current = true;
+        setHistoryLoadedFor(null);
         if (modalType === 'history-manager' && activeCharacterId) {
             DB.getMessagesByCharId(activeCharacterId, true).then(allMsgs => {
                 // 范围管理必须使用 AI 可能读取的完整私聊序列，不能先按聊天界面显示偏好
                 // 隐掉系统/约会/通话消息，否则「最近 N 条」起点会与真实 prompt 发生偏移。
-                setAllHistoryMessages(allMsgs);
+                if (current) {
+                    setAllHistoryMessages(allMsgs);
+                    setHistoryLoadedFor(activeCharacterId);
+                }
+            }).catch(() => {
+                if (current) {
+                    setAllHistoryMessages([]);
+                    addToast('读取聊天记录失败，请重新打开原文范围。', 'error');
+                }
             });
         }
+        return () => { current = false; };
     }, [modalType, activeCharacterId]);
 
     useEffect(() => {
@@ -1511,7 +1550,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
 
     // --- Actions ---
 
-    const sendText = async (customContent?: string, customType?: MessageType, metadata?: any) => {
+    const sendText = async (customContent?: string, customType?: MessageType, metadata?: any, recording?: Blob) => {
         if (!char || (!input.trim() && !customContent)) return;
         // 只累加内存里的计数，这里不发任何请求；页面切走时才按区间报一次。见 utils/analytics.ts
         noteMessageSent();
@@ -1598,7 +1637,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             setReplyTarget(null);
         }
 
-        const savedUserMsgId = await DB.saveMessage(msgPayload);
+        const savedUserMsgId = await DB.saveMessage(msgPayload, recording ? { blob: recording, originalText: text } : undefined);
 
         if (type === 'image') {
             // 相册是消息的附带记录：保留来源消息引用供收藏/去重使用，但相册写入失败
@@ -1623,7 +1662,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         // 小红书链接 → xhs_card。主路径不依赖任何后端：小红书分享文案自带标题（【标题】）
         // 和笔记 id/token，直接解析就能建卡，让「没部署小红书 MCP」的用户也能让角色看到分享了哪篇笔记。
         // 配了 MCP 的话再抓详情补正文/封面/作者（锦上添花，抓失败也不影响基础卡）。
-        if (type === 'text') {
+        if (type === 'text' && !metadata?.userVoice) {
             let xhsCardCreated = false;
             let webpageCardCreated = false;
             const xhsFullNote = extractXhsNoteLink(text);
@@ -1765,12 +1804,12 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         return true;
     };
 
-    const handleSendText = async (customContent?: string, customType?: MessageType, metadata?: any) => {
+    const handleSendText = async (customContent?: string, customType?: MessageType, metadata?: any, recording?: Blob) => {
         // 只在 iOS 安装包里生效。只看用户在输入框里亲手打的字；只在本机判断，结果不进记录、不发给模型、不埋点。
         if (IS_IOS_PACKAGE && customContent === undefined && customType === undefined && !isSelfHarmNoticeDismissed() && matchesSelfHarmIntent(input)) setShowSelfHarmNotice(true);
         const finish = autoReply.beginSend(char?.id || null);
         try {
-            const sent = await sendText(customContent, customType, metadata);
+            const sent = await sendText(customContent, customType, metadata, recording);
             finish(sent === true && (!customType || ['text', 'image', 'emoji'].includes(customType)));
         } catch (error) {
             finish(false);
@@ -1815,7 +1854,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             // 否决会把这条记录踢出注入摘要、回滚银行流水，生活记录是注入给所有开了开关的
             // 角色的共享素材，所以逐个打脏（同表情库）。
             markAmsgStateDirtyForAll({ characters, userProfile, groups, realtimeConfig });
-            trackEvent('处理角色代记的生活记录', { result: action });
+            trackDiaryEvent('处理角色代记的生活记录', { result: action });
             addToast(action === 'confirmed' ? '已确认记录' : '已否决，记录撤销', action === 'confirmed' ? 'success' : 'info');
         } catch (e) {
             console.error('[LifeRecord] resolve failed:', e);
@@ -1866,9 +1905,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         if (!inputPreferences.skipRerollConfirm && !(await requestConfirm({
             title: '重新生成上一轮回复？',
             message: <span>当前最后一轮角色回复（及已合成的语音）将被删除并重新生成。
-                    <label className="mt-4 flex items-center gap-2">
-                        <input type="checkbox" onChange={event => { skipNext = event.target.checked; }} />不再提示
-                    </label>
+                    <span className="mt-4 flex"><DontRemindAgain onChange={next => { skipNext = next; }} /></span>
                 </span>,
             confirmText: '重新生成',
             variant: 'warning',
@@ -1933,6 +1970,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             const { token } = await putImageBlobDeduped(blob);
             if (!inputPreferences.autoReply) setShowPanel('none');
             await handleSendText(token, 'image');
+            // 不 await 弹窗：等用户点掉期间不该一直挂着发送暂停。
+            if (await claimLargeImageRoundNotice([...messages, { role: 'user', type: 'image', content: token }])) void requestConfirm(LARGE_IMAGE_ROUND_NOTICE);
         } catch (err: any) {
             addToast(err.message || '图片处理失败', 'error');
         } finally {
@@ -2262,7 +2301,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     // 日程表随 fire_pack 一起上云（角色到点按它说自己在干嘛），改完要让云端那份跟上：
     // 用户把「健身」改成「在家养病」，角色晚上还说「刚从健身房回来」就穿帮了。
     const handleScheduleEdit = async (index: number, slot: ScheduleSlot) => {
-        if (!scheduleData) return;
+        if (!scheduleData || scheduleData.slots[index]?.contractSourceId) return;
         const newSlots = [...scheduleData.slots];
         newSlots[index] = slot;
         const updated = { ...scheduleData, slots: newSlots };
@@ -2272,7 +2311,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     };
 
     const handleScheduleDelete = async (index: number) => {
-        if (!scheduleData) return;
+        if (!scheduleData || scheduleData.slots[index]?.contractSourceId) return;
         const newSlots = scheduleData.slots.filter((_, i) => i !== index);
         const updated = { ...scheduleData, slots: newSlots };
         setScheduleData(updated);
@@ -2425,7 +2464,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         const updatedChar = { ...char, ...patch };
         if (updatedChar.scheduleStyle) {
             const existing = await getDailyScheduleForChar(updatedChar).catch(() => null);
-            if (existing) {
+            if (existing?.generatedAt) {
                 setScheduleData(existing);
             } else {
                 generateDailySchedule(updatedChar, false);
@@ -3600,6 +3639,22 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
             return '日程卡美化已保存并启用';
         }
 
+        // 这两种会覆盖已有内容的作品，替换前的确认做在协同窗口的作品预览里（协同窗口盖在聊天页的确认框上面）
+        if (artifact.kind === 'launcher-widget') {
+            const widget = installableToLauncherWidget(artifact);
+            const list = Array.isArray(osTheme.launcherCustomWidgets) ? osTheme.launcherCustomWidgets : [];
+            const exists = list.some(item => item?.id === widget.id);
+            await updateTheme({
+                launcherCustomWidgets: exists ? list.map(item => (item?.id === widget.id ? widget : item)) : [...list, widget],
+            });
+            return `「${widget.name}」已${exists ? '替换组件库里的同名模板' : '加入组件库'}，整理桌面时点「组件」添加`;
+        }
+
+        if (artifact.kind === 'launcher-widget-css') {
+            await updateTheme({ launcherWidgetCss: String(artifact.payload.css || '') });
+            return '桌面组件样式已保存并启用';
+        }
+
         if (artifact.kind === 'psyche-css') {
             if (!targetCharacterId) throw new Error('请选择使用心象卡美化的角色');
             await updateCharacter(targetCharacterId, { thinkingChainCustomCss: String(artifact.payload.css || '') });
@@ -3678,6 +3733,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
 
     const segmentByDay = osTheme.chatTimestampPosition === 'below_avatar';
     const timeSegmentStarts = useMemo(() => computeTimeSegmentStarts(renderedMessages, segmentByDay), [renderedMessages, segmentByDay]);
+    // 每天第一条对话上方的日期分隔，照群聊默认显示（时间在顶部时由时间条自带日期，不另画）。
+    const dayStarts = useMemo(() => computeTimeSegmentStarts(renderedMessages, true), [renderedMessages]);
     const lastNonSystemRenderedMessage = useMemo(() => {
         for (let i = renderedMessages.length - 1; i >= 0; i--) {
             if (renderedMessages[i].role !== 'system') return renderedMessages[i];
@@ -3750,13 +3807,6 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
         onTranslate: handleTranslateThinking,
     }), [char?.thinkingChainStyle, char?.thinkingChainCustomColors, osTheme.chatPsyche, handleTranslateThinking]);
 
-    // 工具痕迹那行灰字要贴着气泡走，所以把气泡自带的组间距（MessageItem 里那组
-    // mb-3 / mb-6 / mb-8）抵掉大半。组内的气泡本来就挨着，不用抵。
-    const topCenterTimestamp = osTheme.chatTimestampPosition === 'top_center';
-    const toolTracePullClass = osTheme.chatMessageSpacing === 'compact' ? '-mt-2'
-        : osTheme.chatMessageSpacing === 'spacious' ? (topCenterTimestamp ? '-mt-5' : '-mt-6')
-        : (topCenterTimestamp ? '-mt-2.5' : '-mt-5');
-
     // Reset active category if it becomes invisible for the current character
     useEffect(() => {
         if (activeCategory !== 'default' && visibleCategories.length > 0 && !visibleCategories.some(c => c.id === activeCategory)) {
@@ -3773,6 +3823,18 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
 
     // Memoize ChatInputArea callbacks
     const handleSendCallback = useCallback(() => handleSendText(), [char, input, replyTarget, inputPreferences]);
+    const toggleVoicePanel = useCallback(() => setShowPanel(panel => panel === 'voice' ? 'none' : 'voice'), []);
+    const sendVoiceRef = useRef<(text: string, blob?: Blob) => Promise<void>>(async () => {});
+    sendVoiceRef.current = async (text, blob) => {
+        if (!char || activeCharIdRef.current !== char.id) throw new Error('对话已切换');
+        await handleSendText(text, 'text', { userVoice: blob ? 'recorded' : 'typed' }, blob);
+        if (activeCharIdRef.current === char.id) setShowPanel('none');
+    };
+    const voiceCharId = char?.id;
+    const sendVoice = useCallback((text: string, blob?: Blob) => {
+        if (activeCharIdRef.current !== voiceCharId) return Promise.reject(new Error('对话已切换'));
+        return sendVoiceRef.current(text, blob);
+    }, [voiceCharId]);
     const handleCharSelectCallback = useCallback((id: string) => { setActiveCharacterId(id); setShowPanel('none'); }, []);
     const autoReply = useChatAutoReply({
         enabled: inputPreferences.autoReply,
@@ -3793,6 +3855,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
     // deleting the last character does not change React's hook order.
     const mergedFineTune = useMemo(() => mergeChatFineTune(osTheme, homePhone?undefined:char?.chatFineTune), [osTheme, char?.chatFineTune,!!homePhone]);
     const chatFineTuneCss = useMemo(() => buildChatFineTuneCss(mergedFineTune), [mergedFineTune]);
+    // 顶栏颜色的全部来源变了才换新令牌，ChatHeader 借它重新实测状态栏字色
+    const headerToneProbeKey = useMemo(() => ({}), [osTheme, char?.chromeCustomCss, activeTheme.customCss, chatFineTuneCss, resolvedChatBackground]);
     const selectedAvatarFrameCss=useMemo(()=>avatarFrameLayer([osTheme.chatChromeCustomCss,char?.chromeCustomCss].filter(Boolean).join('\n')),[osTheme.chatChromeCustomCss,char?.chromeCustomCss]);
     const tailProfileGesture = useChatTailProfileGesture(char?.id, !selectionMode && !profileOpen && modalType === 'none' && showPanel === 'none' && windowedFocusMsgId === null && !isInputFocused && messages.length > 0, openCharacterProfile);
     const locatingChat = isTyping || instantChatPending;
@@ -3902,7 +3966,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                />
              )}
 
-             {activeTheme.customCss && <style>{activeTheme.customCss}</style>}
+             {activeTheme.customCss && <BlobRefStyle css={activeTheme.customCss}/>}
              {!homePhone && selectedAvatarFrameCss && <BlobRefStyle css={selectedAvatarFrameCss} />}
              {/* 气泡工坊的尾巴频率依赖直接挂在气泡上的稳定类。用户 CSS 即使给
                  ::before/::after 写了 !important，中间气泡仍会按“仅组末/隐藏”设置收起尾巴。 */}
@@ -4015,6 +4079,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 statusStyle={osTheme.chatStatusStyle}
                 chromeStyle={osTheme.chatChromeStyle}
                 hideBuffs={osTheme.chatHideHeaderBuffs}
+                toneProbeKey={headerToneProbeKey}
                 acnh={acnh}
              />}
 
@@ -4065,7 +4130,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                     // activeMsgRuntime 的 mcdInheritMeta），所以只在这条推送的最后一条底下画，
                     // 不然一句回复底下能排出三行一模一样的字。
                     // 多选状态下不画：跟旁边那两块浮层一样，让位给选择框。
-                    const toolTraceText = selectionMode
+                    // 「聊天装扮 → 布局」关掉工具记录时也不画（只是不显示，数据照样留在消息里）。
+                    const toolTraceText = selectionMode || osTheme.chatHideToolTrace
                         ? '' : formatAmsgToolTrace((m.metadata as any)?.amsgToolTrace);
                     const pushMessageId = (m.metadata as any)?.activeMsg2?.messageId;
                     const showToolTrace = !!toolTraceText
@@ -4122,6 +4188,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                             timestampPosition={osTheme.chatTimestampPosition}
                             avatarPlacement={mergedFineTune.chatAvatarPlacement}
                             startsTimeSegment={timeSegmentStarts[i]}
+                            startsDay={dayStarts[i]}
                             suppressEntranceAnimation={suppressEntranceAnimation}
                             onMcdSendCart={handleMcdSendCart}
                             onMcdCandidate={handleMcdCandidate}
@@ -4130,14 +4197,8 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                             onOpenCollaborationFile={handleOpenCollaborationFile}
                             thinkingChainOptions={thinkingChainOptions}
                             sendPhase={m.role === 'user' && sendProgress?.messageId === m.id ? sendProgress.phase : undefined}
+                            toolTrace={showToolTrace ? toolTraceText : undefined}
                         />
-                        {showToolTrace && (
-                            <div className={`px-3 mb-4 ${breaksWithNext ? toolTracePullClass : ''}`}>
-                                <div className="ml-12 text-[10px] leading-relaxed text-slate-400">
-                                    调用了工具：{toolTraceText}
-                                </div>
-                            </div>
-                        )}
                         </div>
                     );
                 })}
@@ -4207,6 +4268,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                                     timestampPosition={osTheme.chatTimestampPosition}
                                     avatarPlacement={mergedFineTune.chatAvatarPlacement}
                                     startsTimeSegment={i === 0 && startsNewTimeSegment(lastNonSystemRenderedMessage, { timestamp: Date.now() }, segmentByDay)}
+                                    startsDay={i === 0 && startsNewTimeSegment(lastNonSystemRenderedMessage, { timestamp: Date.now() }, true)}
                                     thinkingChainOptions={thinkingChainOptions}
                                 />
                             </div>
@@ -4314,6 +4376,9 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                     isTyping={isTyping || instantChatPending} selectionMode={selectionMode}
                     showPanel={showPanel} setShowPanel={setShowPanel}
                     onSend={handleSendCallback}
+                    voiceConfig={apiConfig}
+                    onToggleVoice={toggleVoicePanel}
+                    onSendVoice={sendVoice}
                     onGenerate={handleManualTrigger}
                     sendButtonGenerates={inputPreferences.sendButtonGenerates}
                     enterToSend={inputPreferences.enterToSend}
@@ -4513,13 +4578,20 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 editingPrompt={editingPrompt} setEditingPrompt={setEditingPrompt} isSummarizing={isSummarizing} archiveProgress={archiveProgress}
                 selectedMessage={selectedMessage} selectedEmoji={selectedEmoji} activeCharacter={char} messages={messages}
                 allHistoryMessages={allHistoryMessages}
+                historyLoaded={historyLoadedFor === char.id}
+                onWaterlineSaved={() => {
+                    markAmsgStateDirty({ char, userProfile, groups, realtimeConfig }, 'invalidate');
+                    if (activeCharIdRef.current !== char.id) return;
+                    setModalType('chat-settings');
+                    addToast('水位线已校准，后续整理从选中消息的下一条开始。', 'success');
+                }}
                 contextRangeSnapshot={historyContextRange}
 
                 newCategoryName={newCategoryName} setNewCategoryName={setNewCategoryName} onAddCategory={handleAddCategory}
                 newEmojiName={newEmojiName} setNewEmojiName={setNewEmojiName} onRenameEmoji={handleRenameEmoji}
                 selectedCategory={selectedCategory}
 
-                onTransfer={() => { if(transferAmt) handleSendText(`[转账]`, 'transfer', { amount: transferAmt, note: transferNote.trim() || undefined, status: 'pending' }); setTransferNote(''); setModalType('none'); }}
+                onTransfer={() => { if(parseFloat(transferAmt) > 0) handleSendText(`[转账]`, 'transfer', { amount: transferAmt, note: transferNote.trim() || undefined, status: 'pending' }); setTransferNote(''); setModalType('none'); }}
                 onSaveSettings={saveSettings}
                 onOpenHistoryCleanup={() => { setModalType('none'); setShowHistoryCleanup(true); }} onArchive={handleFullArchive}
                 onCreatePrompt={createNewPrompt} onEditPrompt={editSelectedPrompt} onSavePrompt={handleSavePrompt} onDeletePrompt={handleDeletePrompt}
@@ -4545,6 +4617,7 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 translationStyle={translationStyle}
                 subtitleSettings={subtitleSettings}
                 appearanceFonts={osAppearanceFonts}
+                appearanceFontId={isSavedFontId(baseOsTheme?.customFont) ? baseOsTheme.customFont : undefined}
                 onSetSubtitleSettings={settings => {
                     if (!activeCharacterId) return;
                     saveSubtitleSettings(activeCharacterId, settings);
@@ -4583,7 +4656,6 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                 htmlModeCustomPrompt={settingsHtmlModeCustomPrompt}
                 setHtmlModeCustomPrompt={setSettingsHtmlModeCustomPrompt}
                 chatVoiceEnabled={!!char.chatVoiceEnabled}
-                onToggleChatVoice={() => updateCharacter(char.id, { chatVoiceEnabled: !char.chatVoiceEnabled })}
                 chatVoiceAutoPlay={!!char.chatVoiceAutoPlay}
                 onToggleChatVoiceAutoPlay={() => updateCharacter(char.id, { chatVoiceAutoPlay: !char.chatVoiceAutoPlay })}
                 chatVoiceLang={char.chatVoiceLang || ''}
@@ -4798,8 +4870,9 @@ const Chat: React.FC<{homePhone?:HomePhoneChatProps}> = ({homePhone}) => {
                     onSave={(next) => {
                         const prev = char.awayMessage;
                         updateCharacter(char.id, { awayMessage: next });
-                        // 关掉或改了等待时长：云端那条按旧设置排的作废，对方下次开口时按新设置重建。
-                        if (prev?.enabled && (!next.enabled || prev.delayMinutes !== next.delayMinutes)) {
+                        // 关掉、改了等待时长或勿扰时段：云端那条按旧设置排的作废，对方下次开口时按新设置重建。
+                        const quietChanged = JSON.stringify(prev?.quietHours ?? null) !== JSON.stringify(next.quietHours ?? null);
+                        if (prev?.enabled && (!next.enabled || prev.delayMinutes !== next.delayMinutes || quietChanged)) {
                             void cancelCloudAwayTasks(char, updateCharacter);
                         }
                     }}
