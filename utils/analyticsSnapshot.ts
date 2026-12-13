@@ -53,6 +53,7 @@ import { resolveCloudGenFeatureSwitches } from './cloudGen/settings';
 import { CLOUD_GEN_PURPOSES, type CloudGenPurpose } from './cloudGen/types';
 import { getVRApi } from './vrWorld/vrApi';
 import { isBuiltinSullyLive2D } from './builtinSullyLive2D';
+import { countAuthoredLive2DMotions } from './live2dMotionMetadata';
 import { loadUserLocationConfig } from './userLocationPrivacy';
 import { reducedBlurSetting } from './blurPolicy';
 import { isUsageReminderEnabled } from './usageReminder';
@@ -145,6 +146,9 @@ export function collectAppearance(
     activeChar: CharacterProfile | undefined,
 ): Record<string, string> {
     const timePosition = (activeChar?.chatFineTune?.enabled !== false && activeChar?.chatAppearance?.chatTimestampPosition) || theme.chatTimestampPosition;
+    const fine = activeChar?.chatFineTune;
+    const roleAvatarChoice = fine?.enabled === false ? fine.avatarWhileFollowing?.chatAvatarLayoutManual
+        : (fine?.enabled === true ? fine.chatAvatarLayoutManual : undefined) ?? activeChar?.chatAppearance?.chatAvatarLayoutManual;
     return {
         时光契约主题: resolveTimeContractTheme(theme.scheduleAppTheme),
         // ── 桌面 ──
@@ -203,7 +207,7 @@ export function collectAppearance(
         气泡字号: tweakedOrDefault(theme.chatBubbleFontSize),
         气泡行距: tweakedOrDefault(theme.chatBubbleLineHeight),
         气泡缩进: tweakedOrDefault(theme.chatBubbleIndent),
-        头像微调: tweakedOrDefault(theme.chatAvatarOffsetY),
+        头像微调: (roleAvatarChoice ?? theme.chatAvatarLayoutManual) === true ? '调过' : tweakedOrDefault(theme.chatAvatarOffsetY),
     };
 }
 
@@ -261,6 +265,9 @@ export function collectCharSettings(
     const anyOn = (pick: (ch: CharacterProfile) => boolean | undefined, defaultOn = false) =>
         anyCharToggle(characters.map(pick), defaultOn);
     const now = Date.now();
+    const readingFlag = characters.some(x => !!x.dateEntryBackground)
+        ? (characters.some(x => x.dateLightReading === true) ? '有人开·自定义入口' : '都没开·自定义入口')
+        : anyOn(x => x.dateLightReading);
     const fields: Record<string, string> = {
         // ── 开关：默认关的，问有没有人开过 ──
         '3D家园角色数': bucketFewCount(characters.filter(x => x.home3D?.rooms?.length).length),
@@ -280,9 +287,7 @@ export function collectCharSettings(
         // 一起，谁也说不清看到的是哪个。角色级的加「角色」前缀，跟角色提示音一个路子。
         角色小红书: anyOn(x => x.xhsEnabled),
         隐藏系统日志: anyOn(x => x.hideSystemLogs),
-        见面轻阅读: characters.some(x => !!x.dateEntryBackground)
-            ? (characters.some(x => x.dateLightReading === true) ? '有人开·自定义入口' : '都没开·自定义入口')
-            : anyOn(x => x.dateLightReading),
+        见面轻阅读: characters.some(x => x.dateAvatarOnly === true) ? `${readingFlag}·只显示头像` : readingFlag,
         观测协议: anyOn(x => x.dateObserve?.enabled),
         见面离开提醒: anyOn(x => x.dateLeaveReminder?.enabled === true),
         彼方自主登入: anyOn(x => x.vrState?.enabled),
@@ -354,6 +359,10 @@ export function collectCharSettings(
     };
     if (characters.some(x => x.chatVoiceEnabled === true)) {
         fields.粤语语音 = fields.粤语语音 === '有人选' ? '有人选·主动语音开' : '没人选·主动语音开';
+    }
+    if (characters.some(ch => countAuthoredLive2DMotions(ch.videoAvatar) > 0
+        || ch.videoAvatarWardrobe?.some(model => countAuthoredLive2DMotions(model) > 0))) {
+        fields.已存Live2DAI动作 = '有';
     }
     const thinking = getThinkingChainSettings(c, user);
     if (thinking.mode === 'replace') fields.心象提示词模式 = '替换';
@@ -499,6 +508,7 @@ export function collectSARFeatureFlags(api?: Partial<APIConfig>): Record<string,
         豆包连续听: onOff((api?.companionSttProvider === 'settings' ? api.sttProvider : api?.companionSttProvider ?? api?.companionStt?.provider ?? api?.sttProvider) === 'doubao'),
         豆包电话听写: onOff(api?.sttProvider === 'doubao'),
         发送键生成: onOff(input.sendButtonGenerates),
+        私聊语音键位置: input.voiceInMenuOnly ? '仅加号' : '输入框与加号',
         回车发送: onOff(input.enterToSend),
         自动回复: onOff(input.autoReply),
         SAR角色: sar.npcPreference === 'show' ? '开' : sar.npcPreference === 'hide' ? '关' : '未选择',
