@@ -1,4 +1,5 @@
-import { describeDevicePositionError, getCurrentPositionSmart } from './geo';
+import { describeDevicePositionError, getCurrentPositionSmart, type GeoResult } from './geo';
+import { IS_IOS_PACKAGE } from './iosPackage';
 import { AmapLocationError, parseAmapLocation, queryAmapLocation } from './amapUserLocation';
 import { GeoapifyLocationError, parseGeoapifyLocation, queryGeoapifyLocation } from './geoapifyUserLocation';
 import {
@@ -11,7 +12,8 @@ export type UserLocationSnapshot = { description: string } & (
     { kind: 'private' | 'place'; location: string; uncertain?: boolean; attribution?: 'geoapify' }
     | { kind: 'unavailable'; failureHint?: string }
 );
-const CONVERSATION_LOCATION_TIMEOUT_MS = 5000;
+// iOS 原生定位插件不理会 timeout，高精度单次取坐标常要 5 秒以上，5 秒会让每轮都超时。
+const CONVERSATION_LOCATION_TIMEOUT_MS = IS_IOS_PACKAGE ? 12000 : 5000;
 type LocationRequestMode = 'conversation' | 'preview' | 'manual';
 const pending = new Map<LocationRequestMode, Promise<UserLocationSnapshot | null>>();
 const activeRequests = new Set<AbortController>();
@@ -42,6 +44,23 @@ function stillAllowed(config: UserLocationConfig, startRevision: number): boolea
     try {
         return foreground() && startRevision === revision && JSON.stringify(loadUserLocationConfig()) === JSON.stringify(config);
     } catch { return false; }
+}
+
+/**
+ * 用户点了「使用我的定位」、要把坐标交给第三方时用。处在隐藏地点内不给坐标，不看「真实定位」开没开；
+ * 设置无法读取时不知道哪里要隐藏，也不取定位。报错文字直接给用户看。
+ */
+export async function getPositionOutsideHiddenPlaces(): Promise<GeoResult> {
+    let regions: UserLocationConfig['regions'];
+    try { regions = loadUserLocationConfig().regions; }
+    catch (cause) {
+        // 解析报错会带出设置原文的片段，里面可能是隐藏地点的坐标，只记错误类型
+        console.warn('[userLocation] 隐藏地点设置无法读取，不取定位', (cause as Error)?.name);
+        throw new Error('隐藏地点设置无法读取，不能使用定位。请选择城市。', { cause });
+    }
+    const fix = await getCurrentPositionSmart();
+    if (matchUserPrivacyRegion(fix, regions)) throw new Error('当前处于隐藏地点范围内，不能使用定位。请选择城市。');
+    return fix;
 }
 
 async function locate(signal: AbortSignal, deadline: number, force: boolean): Promise<UserLocationSnapshot | null> {
@@ -107,7 +126,7 @@ async function locate(signal: AbortSignal, deadline: number, force: boolean): Pr
         // Browser/provider errors can contain coordinates. Do not log or persist the raw error.
         const providerName = config.provider === 'amap' ? '高德' : config.provider === 'geoapify' ? 'Geoapify' : '地区';
         const failureHint = stage === 'device'
-            ? `${describeDevicePositionError(error)}还没有查询地图。`
+            ? `${describeDevicePositionError(error)}尚未查询地图。`
             : mapTimedOut ? `${providerName}地点查询超时，请检查网络后重试。`
             : error instanceof AmapLocationError || error instanceof GeoapifyLocationError ? error.message
             : `${providerName}地点查询未成功，请检查网络或稍后重试。`;

@@ -1,15 +1,13 @@
 {
   "schemaVersion": 1,
-  "versionCode": 30539,
-  "versionName": "3.5.39",
-  "apkUrl": "https://github.com/qegj567-cloud/SullyOS/releases/download/android-v3.5.39/SullyOS-Android-v3.5.39.apk",
-  "sha256": "5d9f23f749455f57a4db551a71e0fbee377218f314aba27c3452721e4c7c7d11",
-  "sizeBytes": 118275811,
-  "publishedAt": "2026-12-15T14:11:13Z",
+  "versionCode": 30552,
+  "versionName": "3.5.52",
+  "apkUrl": "https://github.com/qegj567-cloud/SullyOS/releases/download/android-v3.5.52/SullyOS-Android-v3.5.52.apk",
+  "sha256": "0c8a31232ae5afcb1d241e61a6b93ddb5b2321144740f4f1088dafce4915f7c4",
+  "sizeBytes": 135991422,
+  "publishedAt": "2026-12-28T01:46:45Z",
   "releaseNotes": [
-    "空间管家已进入正式版，可按应用和角色查找本机图片。修复日程封面重复显示的问题，并保留群聊收藏的归属和锁定范围。",
-    "清理前请先做整合备份。清理与私聊图片消息匹配的相册照片时，对应消息也会删除。两个通道共用本机数据，切换通道无法撤销。",
-    "安卓按需加载应用图标。桌面通知浮层出错时，其他部分仍能使用。改进生活记录的编辑、拆餐和运动打卡，修复部分旧气泡的尾巴设置无法保存的问题。",
-    "金丝雀桌宠支持随音乐举麦跟唱、分别隐藏五官和切回手办形象。表情工坊默认导出透明 GIF。旅行明信片新增地标介绍，旧信也能补写寄语和见闻。"
+    "梦的失物招领会记住初次生成时的画面、分镜和拼贴，重看时沿用原来的呈现。旧梦也会根据原文保留固定画面。",
+    "修复梦境背景闪烁，减少翻页时的重复绘制。保留安卓局部样式更新、聊天气泡和表情缩略图复用等渲染优化。"
   ]
 }

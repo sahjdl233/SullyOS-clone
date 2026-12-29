@@ -1,9 +1,13 @@
 import type { ApiPreset, Message, VisionApiConfig } from '../types';
 import { DB } from './db';
 import { getApiCallAmbientContext, type ApiCallMeta } from './apiCallLog';
-import { extractContent, safeFetchJson } from './safeApi';
+import { extractContent, safeFetchJson, type SafeFetchInit } from './safeApi';
+import { createOutputLimitError, isEmptyCompletionAtOutputLimit, MIN_FIXED_OUTPUT_TOKENS } from './outputLimit';
 import { resolveEffectiveSlot, slotFromPreset } from './apiSlots';
 import { isBlobRef } from './blobRef';
+import { throwIfAborted } from './abortSignal';
+import { isStillBusy } from './requestFailure';
+import { withReasoningEffort } from './reasoningEffort';
 
 export const VISION_DESCRIPTION_METADATA_KEY = 'visionDescription';
 
@@ -36,6 +40,7 @@ export const visionApiConfigFromPreset = (preset: ApiPreset, enabled = true): Vi
     baseUrl: slot.baseUrl,
     apiKey: slot.apiKey,
     model: slot.model,
+    reasoningEffort: slot.reasoningEffort,
     presetId: slot.presetId,
     presetFp: slot.presetFp,
   };
@@ -82,11 +87,16 @@ const cleanDescription = (value: string): string => value
   .trim()
   .slice(0, 4000);
 
-/** 调用 OpenAI 兼容视觉端点，把一张图片变成可交给纯文本模型的描述。 */
+/**
+ * 调用 OpenAI 兼容视觉端点，把一张图片变成可交给纯文本模型的描述。
+ * options.prompt 换掉默认的「描述这张图」，回答原样返回（只去掉首尾空白）；带 options 的调用不和别处共用同一张图的进行中请求，
+ * 各自的中止信号只管自己。自定义 App 的识图走这条（utils/customApps/hostData.ts）。
+ */
 export async function describeImageWithVisionApi(
   imageUrl: string,
   config: VisionApiConfig,
   meta?: ApiCallMeta,
+  options?: { prompt?: string; signal?: AbortSignal },
 ): Promise<string> {
   const endpoint = resolveVisionApiEndpoint(config);
   if (!endpoint) {
@@ -96,7 +106,7 @@ export async function describeImageWithVisionApi(
     throw new Error('图片数据不可用，无法调用识图 API');
   }
 
-  const existing = inFlightDescriptions.get(imageUrl);
+  const existing = options ? undefined : inFlightDescriptions.get(imageUrl);
   if (existing) return existing;
 
   const ambient = getApiCallAmbientContext();
@@ -112,30 +122,38 @@ export async function describeImageWithVisionApi(
     const baseUrl = endpoint.baseUrl.trim().replace(/\/+$/, '');
     const data = await safeFetchJson(`${baseUrl}/chat/completions`, {
       method: 'POST',
+      ...(options?.signal ? { signal: options.signal } : {}),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${endpoint.apiKey.trim() || 'sk-none'}`,
       },
-      body: JSON.stringify({
+      body: JSON.stringify(withReasoningEffort({
         model: endpoint.model.trim(),
         messages: [{
           role: 'user',
           content: [
-            { type: 'text', text: VISION_PROMPT },
+            { type: 'text', text: options?.prompt ?? VISION_PROMPT },
             { type: 'image_url', image_url: { url: imageUrl } },
           ],
         }],
         temperature: 0,
-        max_tokens: 1200,
+        max_tokens: MIN_FIXED_OUTPUT_TOKENS,
         stream: endpoint.stream ?? false,
-      }),
+      }, endpoint)),
       __sullyMeta: { ...callMeta, slotStream: endpoint.stream ?? false },
-    } as RequestInit, 1, 60_000, callMeta);
+      // 识图的上限是写死的，设置里调不了：自己报，用短版文案
+      __sullyAllowEmptyOutput: true,
+      ...(callMeta.purpose === '测试连接' ? { __sullyAutoRetries: 0 } : {}),
+      // 表情识图失败会按名称发送，不影响这一轮：照记日志，不亮「查看报错」
+      ...(callMeta.purpose === '表情识图' ? { __sullyShownInPlace: true } : {}),
+    } as SafeFetchInit, 0, 60_000, callMeta);
+    if (isEmptyCompletionAtOutputLimit(data)) throw createOutputLimitError({ maxTokens: MIN_FIXED_OUTPUT_TOKENS, fixed: true });
 
-    const description = cleanDescription(extractContent(data));
-    if (!description) throw new Error('识图 API 没有返回图片描述');
+    const description = options?.prompt ? extractContent(data).trim() : cleanDescription(extractContent(data));
+    if (!description) throw new Error('识图 API 未返回图片描述');
     return description;
   })();
+  if (options) return request;
 
   inFlightDescriptions.set(imageUrl, request);
   try {
@@ -144,6 +162,9 @@ export async function describeImageWithVisionApi(
     inFlightDescriptions.delete(imageUrl);
   }
 }
+
+// 描述写回只是缓存：没存上本轮照样用，下一轮再识别一次，不能让整轮聊天失败。
+const cacheWriteFailed = (error: unknown) => console.warn('[vision] 识图描述写回失败，下一轮会重新识别', error);
 
 /**
  * 为聊天历史里的图片补齐识图描述。
@@ -156,6 +177,7 @@ export async function materializeVisionDescriptions(
   config?: VisionApiConfig | null,
   meta?: ApiCallMeta,
   stickerVision = false,
+  signal?: AbortSignal,
 ): Promise<Message[]> {
   if (config?.enabled !== true) return messages;
   if (!isVisionApiReady(config)) {
@@ -165,17 +187,32 @@ export async function materializeVisionDescriptions(
 
   const descriptionByImage = new Map<string, string>();
   const prepared: Message[] = [];
+  // 服务商一直忙时，后面每一张都要再白试几次：有一张重试用尽仍是忙，本轮就不再识图，留到下一轮
+  let busy: unknown;
+  const describe = async (imageUrl: string, describeMeta = meta): Promise<string> => {
+    throwIfAborted(signal);
+    if (busy) throw busy;
+    try {
+      return await describeImageWithVisionApi(imageUrl, config, describeMeta, signal && { signal });
+    } catch (error) {
+      throwIfAborted(signal);
+      if (isStillBusy(error)) busy = error;
+      throw error;
+    }
+  };
 
   for (const message of messages) {
     if (stickerVision && message.type === 'emoji' && message.role === 'user' && canDescribeImage(message.content) && !readVisionDescription(message)) {
       try {
-        const description = descriptionByImage.get(message.content) || await describeImageWithVisionApi(
-          message.content, config, { ...meta, purpose: '表情识图' },
-        );
+        const description = descriptionByImage.get(message.content) || await describe(message.content, { ...meta, purpose: '表情识图' });
         descriptionByImage.set(message.content, description);
         await DB.updateMessageMetadata(message.id, prev => ({ ...prev, visionDescription: description }));
         prepared.push({ ...message, metadata: { ...message.metadata, visionDescription: description } });
-      } catch { prepared.push(message); }
+      } catch (error) {
+        throwIfAborted(signal);
+        if (error !== busy) console.warn('[vision] 表情识图失败，本轮按名称发送', error);
+        prepared.push(message);
+      }
       continue;
     }
     if(message.type==='friend_feed_share_card') {
@@ -184,12 +221,12 @@ export async function materializeVisionDescriptions(
       const refs=share.imageRefs.filter((r:unknown)=>typeof r==='string'&&(isBlobRef(r)||r.startsWith('data:image/'))).slice(0,18);
       const descriptions:string[]=[];
       for(const [index,ref] of refs.entries()){
-        const description=descriptionByImage.get(ref)||await describeImageWithVisionApi(ref,config,meta);
+        const description=descriptionByImage.get(ref)||await describe(ref);
         descriptionByImage.set(ref,description);descriptions.push(`配图 ${index+1}：${description}`);
       }
       if(!descriptions.length){prepared.push(message);continue;}
       const metadata={...message.metadata,visionDescription:descriptions.join('\n'),visionRecognizedAt:Date.now(),visionModel:config.model.trim()};
-      await DB.updateMessageMetadata(message.id,prev=>({...prev,...metadata}));prepared.push({...message,metadata});continue;
+      await DB.updateMessageMetadata(message.id,prev=>({...prev,...metadata})).catch(cacheWriteFailed);prepared.push({...message,metadata});continue;
     }
     if (message.type !== 'image') {
       prepared.push(message);
@@ -211,7 +248,7 @@ export async function materializeVisionDescriptions(
       continue;
     }
     const description = descriptionByImage.get(imageUrl)
-      || await describeImageWithVisionApi(imageUrl, config, meta);
+      || await describe(imageUrl);
     descriptionByImage.set(imageUrl, description);
 
     const metadata = {
@@ -221,7 +258,7 @@ export async function materializeVisionDescriptions(
       visionModel: config.model.trim(),
     };
     // 先写回 DB 再调用主模型：下一轮与刷新页面后都会直接命中，不重复扣识图额度。
-    await DB.updateMessageMetadata(message.id, prev => ({ ...(prev || {}), ...metadata }));
+    await DB.updateMessageMetadata(message.id, prev => ({ ...(prev || {}), ...metadata })).catch(cacheWriteFailed);
     prepared.push({ ...message, metadata });
   }
 

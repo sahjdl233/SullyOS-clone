@@ -1,14 +1,14 @@
 
 import React from 'react';
-import { Capacitor } from '@capacitor/core';
 import type { AppConfig, AppID, OSTheme } from '../../types';
 import { Icons } from '../../constants';
 import { isPaperWallpaper, useOS } from '../../context/OSContext';
-import { useBlobRefUrl } from '../../utils/blobRef';
+import { useLauncherImage } from './launcherImages';
 import { getAcnhIcon } from './acnhIcons';
-import { preloadApp } from './appPreload';
+import { preloadApp, waitForAppClick } from './appPreload';
 import { isReducedBlurActive } from '../../utils/blurPolicy';
 import { customAppIconSrc, customAppInitial } from '../customApps/CustomAppIcon';
+import { APP_ICON_LABEL_GAP_REM, APP_ICON_SIZE_REM } from '../../utils/appIconMetrics';
 
 interface AppIconProps {
   app: AppConfig;
@@ -42,6 +42,27 @@ export function iconAppearance(theme: OSTheme, reducedBlur: boolean) {
 
 export type IconAppearance = ReturnType<typeof iconAppearance>;
 
+/**
+ * 图标下面那一行名字。桌面上自定义 App 组件下面的名字（components/launcher/widgets/CustomAppWidget.tsx）也用它，
+ * 字体、字号、颜色、阴影、截断和图标的名字完全一样。
+ */
+export function AppIconLabel({ name, appearance, size = 'md', contentColor, className = '' }: {
+  name: string;
+  appearance: Pick<IconAppearance, 'isNook' | 'isPaperDesktop'>;
+  size?: 'sm' | 'md' | 'lg';
+  contentColor: string;
+  className?: string;
+}) {
+  const text = appearance.isNook
+    ? `${size === 'sm' ? 'text-[9px] tracking-wide' : 'text-[10.5px] tracking-wide'} font-bold`
+    : `${size === 'sm' ? 'text-[8.5px]' : 'text-[10px]'} ${appearance.isPaperDesktop ? 'tracking-[0.08em] font-semibold opacity-75' : 'tracking-widest font-bold uppercase opacity-80 text-shadow-md'} transition-opacity`;
+  return <span className={`sully-app-icon-label ${text} max-w-full truncate ${className}`} style={{ color: contentColor }}>{name}</span>;
+}
+
+/** 图标方块的边长，和桌面上 App 组件下面名字的位置同一个来源（utils/appIconMetrics.ts）。 */
+const iconBoxStyle = (size: 'sm' | 'md' | 'lg'): React.CSSProperties => ({ width: `${APP_ICON_SIZE_REM[size]}rem`, height: `${APP_ICON_SIZE_REM[size]}rem` });
+const ICON_BUTTON_STYLE: React.CSSProperties = { WebkitTapHighlightColor: 'transparent', gap: `${APP_ICON_LABEL_GAP_REM}rem` };
+
 // 网格和底栏由桌面统一读外观。图标本身不订阅整个 OS，消息、时钟等变化就不会唤醒每个图标。
 export const AppIconView = React.memo(({ app, onClick, size = 'md', hideLabel = false, variant = 'default', contentColorOverride, customAppIcon, customIcon, appearance, inactive }: AppIconProps & {
   customIcon?: string;
@@ -52,29 +73,22 @@ export const AppIconView = React.memo(({ app, onClick, size = 'md', hideLabel = 
   const IconComponent = Icons[app.icon] || Icons.Settings;
   const isCustomApp = customAppIcon !== undefined;
   const packageIconUrl = isCustomApp ? customAppIconSrc(customAppIcon) : undefined;
-  const customIconUrl = useBlobRefUrl(isNook || packageIconUrl ? undefined : customIcon);
+  const { src: customIconUrl, pending } = useLauncherImage(isNook || packageIconUrl ? undefined : customIcon);
   const initial = isCustomApp && !packageIconUrl
     ? <span className="w-full h-full flex items-center justify-center text-[1.5rem] font-bold leading-none">{customAppInitial(app.name)}</span>
     : null;
-  const preserveCustomOutline = !!customIconUrl && appearance.preserveCustomIconOutlines;
+  const preserveCustomOutline = (!!customIconUrl || pending) && appearance.preserveCustomIconOutlines;
   // 动森皮肤下标签用深棕色，其余优先采用宿主皮肤传入的 contentColorOverride，其次沿用主题 contentColor。
   const contentColor = contentColorOverride ?? appearance.contentColor;
 
-  // APK 的模块在本机。等横滑、长按和整理的拦截结束，确认点开时才开始解析，避免把划过的 App 留在内存里。
   const handlePointerDown = () => {
-    if (!inactive && Capacitor.getPlatform() !== 'android') preloadApp(app.id);
+    if (!inactive && !waitForAppClick()) preloadApp(app.id);
   };
   const handleClick = () => {
     if (inactive) return;
-    if (Capacitor.getPlatform() === 'android') preloadApp(app.id);
+    if (waitForAppClick()) preloadApp(app.id);
     onClick(app.id);
   };
-
-  // Standard sizes
-  const sizeClasses =
-    size === 'lg' ? 'w-[4.25rem] h-[4.25rem]' :
-    size === 'sm' ? 'w-[2.75rem] h-[2.75rem]' :
-    'w-[3.5rem] h-[3.5rem]';
 
   // 动森彩蛋模式：整机统一 NookPhone 外观，连用户自定义图标也一并盖掉。
   if (isNook) {
@@ -83,29 +97,24 @@ export const AppIconView = React.memo(({ app, onClick, size = 'md', hideLabel = 
       <button
         onClick={handleClick}
         onPointerDown={handlePointerDown}
-        className="flex flex-col items-center gap-1.5 group relative active:scale-95 transition-transform duration-200"
-        style={{ WebkitTapHighlightColor: 'transparent' }}
+        className="sully-app-icon flex flex-col items-center group relative active:scale-95 transition-transform duration-200"
+        style={ICON_BUTTON_STYLE}
       >
         {/* NookPhone 圆角方块瓦片：纯平面，无边框/无阴影/无高光（对齐参考图） */}
         <div
-          className={`${sizeClasses} relative flex items-center justify-center overflow-hidden`}
-          style={{ backgroundColor: tileColor, borderRadius: '34%' }}
+          className="sully-app-icon-tile relative flex items-center justify-center overflow-hidden"
+          style={{ ...iconBoxStyle(size), backgroundColor: tileColor, borderRadius: '34%' }}
         >
           {packageIconUrl
-            ? <img src={packageIconUrl} alt="" className="w-full h-full object-cover pointer-events-none" />
+            ? <img src={packageIconUrl} alt="" className="sully-app-icon-image w-full h-full object-cover pointer-events-none" />
             : (
-              <div className="w-[78%] h-[78%] relative" style={initial ? { color: '#FFF8E7' } : undefined}>
+              <div className="sully-app-icon-glyph w-[78%] h-[78%] relative" style={initial ? { color: '#FFF8E7' } : undefined}>
                 {initial ?? getAcnhIcon(app.id)}
               </div>
             )}
         </div>
         {!hideLabel && (
-          <span
-            className={`${size === 'sm' ? 'text-[9px] tracking-wide' : 'text-[10.5px] tracking-wide'} font-bold max-w-full truncate ${variant === 'dock' ? 'hidden' : 'block'}`}
-            style={{ color: contentColor }}
-          >
-            {app.name}
-          </span>
+          <AppIconLabel name={app.name} appearance={appearance} size={size} contentColor={contentColor} className={variant === 'dock' ? 'hidden' : 'block'} />
         )}
       </button>
     );
@@ -115,12 +124,12 @@ export const AppIconView = React.memo(({ app, onClick, size = 'md', hideLabel = 
     <button
       onClick={handleClick}
       onPointerDown={handlePointerDown}
-      className="flex flex-col items-center gap-1.5 group relative active:scale-95 transition-transform duration-200"
-      style={{ WebkitTapHighlightColor: 'transparent' }}
+      className="sully-app-icon flex flex-col items-center group relative active:scale-95 transition-transform duration-200"
+      style={ICON_BUTTON_STYLE}
     >
       {/* #409 的“保留透明图标原轮廓”改为可选；默认继续使用原来的系统圆角底框。 */}
       <div
-        className={`${sizeClasses} relative flex items-center justify-center ${preserveCustomOutline ? '' : isPaperDesktop ? `
+        className={`sully-app-icon-tile relative flex items-center justify-center ${preserveCustomOutline ? '' : isPaperDesktop ? `
           rounded-[1.1rem] border
           transition-[transform,background-color,box-shadow] duration-200
           group-hover:-translate-y-0.5
@@ -131,29 +140,30 @@ export const AppIconView = React.memo(({ app, onClick, size = 'md', hideLabel = 
         group-hover:bg-white/50 group-hover:border-white/50
       `}`}
         style={!preserveCustomOutline && isPaperDesktop ? {
+          ...iconBoxStyle(size),
           background: 'rgba(224,221,215,0.42)',
           borderColor: 'rgba(91,72,51,0.075)',
           boxShadow: '0 4px 12px rgba(91,72,51,0.055)',
-        } : undefined}
+        } : iconBoxStyle(size)}
       >
 
         {/* 图标里的图都不接触摸：手指按到的是外面的按钮，长按才会进整理模式，而不是弹出系统的图片菜单。 */}
         {packageIconUrl ? (
-            <img src={packageIconUrl} className="w-full h-full object-cover rounded-[1.2rem] pointer-events-none" alt={app.name} loading="lazy" />
+            <img src={packageIconUrl} className="sully-app-icon-image w-full h-full object-cover rounded-[1.2rem] pointer-events-none" alt={app.name} loading="lazy" />
         ) : customIconUrl ? (
             <img
               src={customIconUrl}
-              className={`pointer-events-none w-full h-full ${preserveCustomOutline ? 'object-contain' : 'object-cover rounded-[1.2rem]'}`}
+              className={`sully-app-icon-image pointer-events-none w-full h-full ${preserveCustomOutline ? 'object-contain' : 'object-cover rounded-[1.2rem]'}`}
               alt={app.name}
-              loading="lazy"
+              loading={customIconUrl.startsWith('blob:') ? 'eager' : 'lazy'}
             />
-        ) : (
+        ) : pending ? null : (
             <div 
                 className={isPaperDesktop
-                  ? 'w-[47%] h-[47%] opacity-80'
+                  ? 'sully-app-icon-glyph w-[47%] h-[47%] opacity-80'
                   : reducedBlur
-                    ? 'w-[50%] h-[50%] opacity-90'
-                    : 'w-[50%] h-[50%] drop-shadow-[0_2px_5px_rgba(0,0,0,0.3)] opacity-90'}
+                    ? 'sully-app-icon-glyph w-[50%] h-[50%] opacity-90'
+                    : 'sully-app-icon-glyph w-[50%] h-[50%] drop-shadow-[0_2px_5px_rgba(0,0,0,0.3)] opacity-90'}
                 style={{ color: contentColor }}
             >
                  {initial ?? <IconComponent className="w-full h-full" />}
@@ -162,12 +172,7 @@ export const AppIconView = React.memo(({ app, onClick, size = 'md', hideLabel = 
       </div>
       
       {!hideLabel && (
-        <span
-            className={`${size === 'sm' ? 'text-[8.5px]' : 'text-[10px]'} ${isPaperDesktop ? 'tracking-[0.08em] font-semibold opacity-75' : 'tracking-widest font-bold uppercase opacity-80 text-shadow-md'} transition-opacity max-w-full truncate ${variant === 'dock' ? 'hidden' : 'block'}`}
-            style={{ color: contentColor }}
-        >
-          {app.name}
-        </span>
+        <AppIconLabel name={app.name} appearance={appearance} size={size} contentColor={contentColor} className={variant === 'dock' ? 'hidden' : 'block'} />
       )}
     </button>
   );

@@ -130,6 +130,47 @@ describe('style 声明拆分', () => {
   });
 });
 
+describe('逗号分隔的选择器', () => {
+  const build = () => {
+    const box = document.createElement('div');
+    box.innerHTML = '<ul><li class="a"><button>x</button></li><li class="b"><span>y</span></li><li class="a b">z</li></ul>';
+    return box;
+  };
+
+  it('querySelectorAll 按文档顺序合并，不重复', () => {
+    const items = build().querySelectorAll('.b, .a');
+    expect(Array.from(items, (li) => li.className)).toEqual(['a', 'b', 'a b']);
+    expect(items.item(0)?.className).toBe('a');
+  });
+
+  it('querySelector、matches、closest 都认逗号', () => {
+    const box = build();
+    expect(box.querySelector('span, button')?.localName).toBe('button');
+    const button = box.querySelector('button')!;
+    expect(button.matches('span, button')).toBe(true);
+    expect(button.closest('ul, li')?.localName).toBe('li');
+    expect(button.closest('section, ul')?.localName).toBe('ul');
+  });
+
+  it('document 和片段上也能用', () => {
+    const fragment = document.createDocumentFragment();
+    fragment.append(build());
+    expect(fragment.querySelectorAll('span, button')).toHaveLength(2);
+    document.body.append(fragment);
+    expect(document.querySelectorAll('span, button').length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('引号和括号里的逗号不拆', () => {
+    expect(runtime.splitSelectorList('[title="a,b"], li:not(.a), p')).toEqual(['[title="a,b"]', ' li:not(.a)', ' p']);
+  });
+
+  it('任何一段写错都照样抛错', () => {
+    const box = build();
+    expect(() => box.querySelectorAll('.a, li:first-child')).toThrow();
+    expect(() => box.querySelector('li,')).toThrow();
+  });
+});
+
 describe('表单控件与事件', () => {
   it('写 value 发出带 seq 的属性消息；宿主事件触发监听，写回时带上这个 seq', async () => {
     const input = document.createElement('input');
@@ -201,6 +242,53 @@ describe('sully.storage', () => {
   });
 });
 
+describe('sully.model.generate 的流式结果', () => {
+  it('不带 onText 时和以前一样只发一个参数', () => {
+    void sully.model.generate({ purpose: 'ask', prompt: 'hi' }).catch(() => {});
+    void sully.model.generate({ purpose: 'ask', prompt: 'hi' }, {}).catch(() => {});
+    expect(ofType('call').map((call) => call.args)).toEqual([[{ purpose: 'ask', prompt: 'hi' }], [{ purpose: 'ask', prompt: 'hi' }]]);
+  });
+
+  it('带 onText 时标成流式；对得上编号的片段交给回调，对不上的、返回之后的丢掉，回调抛错不影响结果', async () => {
+    const pieces: string[] = [];
+    const result = sully.model.generate({ purpose: 'ask', prompt: 'hi' }, {
+      onText(delta: string) {
+        pieces.push(delta);
+        if (delta === '炸') throw new Error('App 的回调出错了');
+      },
+    });
+    const call = ofType('call')[0];
+    expect(call.args).toEqual([{ purpose: 'ask', prompt: 'hi' }, { stream: true }]);
+
+    deliver({ t: 'part', n: call.n, value: '小明' });
+    deliver({ t: 'part', n: call.n + 1000, value: '别人的' });
+    deliver({ t: 'part', n: call.n, value: 42 });
+    deliver({ t: 'part', n: call.n, value: '炸' });
+    deliver({ t: 'part', n: call.n, value: '你好' });
+    deliver({ t: 'ret', n: call.n, ok: true, value: { text: '小明炸你好' } });
+    deliver({ t: 'part', n: call.n, value: '迟到的' });
+    await expect(result).resolves.toEqual({ text: '小明炸你好' });
+    expect(pieces).toEqual(['小明', '炸', '你好']);
+    expect(ofType('log').some((message) => message.level === 'error' && message.text.includes('App 的回调出错了'))).toBe(true);
+  });
+});
+
+describe('sully.network.request', () => {
+  it('请求 id 和填的值原样发出；没给填值就只发 id', () => {
+    void sully.network.request('ping');
+    void sully.network.request('send', { to: '小明' });
+    expect(ofType('call').map((call) => [call.method, call.args])).toEqual([['network.request', ['ping']], ['network.request', ['send', { to: '小明' }]]]);
+  });
+});
+
+describe('sully.launch 与 sully.navigate.chat', () => {
+  it('按名单里的 method 发出', () => {
+    void sully.launch();
+    void sully.navigate.chat('c1');
+    expect(ofType('call').map((call) => [call.method, call.args])).toEqual([['launch', []], ['navigate.chat', ['c1']]]);
+  });
+});
+
 describe('心跳与日志', () => {
   it('ping 立刻回 pong', () => {
     deliver({ t: 'ping', n: 42 });
@@ -227,4 +315,8 @@ declare const sully: {
     get(key: string): Promise<unknown>;
     set(key: string, value: unknown): Promise<unknown>;
   };
+  model: { generate(request: unknown, options?: { onText?: (delta: string) => void }): Promise<unknown> };
+  launch(): Promise<unknown>;
+  network: { request(id: string, values?: unknown): Promise<unknown> };
+  navigate: { chat(characterId: string): Promise<unknown> };
 };

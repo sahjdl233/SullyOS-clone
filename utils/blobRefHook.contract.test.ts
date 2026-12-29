@@ -12,6 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createElement, act } from 'react';
+import { Blob as CloneableBlob } from 'node:buffer';
 import { createRoot, type Root } from 'react-dom/client';
 import { Blob as NodeBlob } from 'node:buffer';
 import { useBlobRefUrl, putImageBlob, dataUrlToBlob } from './blobRef';
@@ -59,6 +60,8 @@ let root: Root;
 let container: HTMLDivElement;
 
 beforeEach(() => {
+    // fake-indexeddb uses Node structuredClone, which drops jsdom Blob methods.
+    vi.stubGlobal('Blob', CloneableBlob);
     createObjectURL.mockClear();
     revokeObjectURL.mockClear();
     container = document.createElement('div');
@@ -69,6 +72,7 @@ beforeEach(() => {
 afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    vi.unstubAllGlobals();
 });
 
 describe('useBlobRefUrl 契约（委托 SDK useBlobUrl 后的语义）', () => {
@@ -130,9 +134,9 @@ describe('useBlobRefUrl 契约（委托 SDK useBlobUrl 后的语义）', () => {
     it('builtin-room-asset:// 令牌首帧就解析成当前部署的内置资源 URL', () => {
         const { frames, Probe } = makeProbe();
         const portable = 'builtin-room-asset://forest-cottage/assets/chair.png';
-        // 独立算一份期望值：BASE_URL 拼在页面 origin 下，再挂 room-templates 路径。
+        // 独立算一份期望值：BASE_URL 相对页面解析，再挂 room-templates 路径，取站内路径。
         const appBase = new URL((import.meta as any).env?.BASE_URL || '/', window.location.href);
-        const expected = new URL('room-templates/forest-cottage/assets/chair.png', appBase).href;
+        const expected = new URL('room-templates/forest-cottage/assets/chair.png', appBase).pathname;
 
         act(() => root.render(createElement(Probe, { value: portable })));
         expect(frames[0]).toBe(expected);

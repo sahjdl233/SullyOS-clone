@@ -40,6 +40,7 @@ import { loadCollaborationFileCabinetBlock } from '../features/collaboration/cha
 import { buildSARUserSurfaceRequest, selectSARUserSurfaceTargets } from './vrWorld/sarUserSurface';
 import { getSARModuleRuntimePlan } from './vrWorld/sarModuleRuntime';
 import type { WorldbookSceneId } from './worldbookScenes';
+import { loadCustomAppChatPrompt } from './customApps/shortcuts';
 
 export { cleanApiMessages, flattenImageContentParts } from './promptMessageCleanup';
 
@@ -62,6 +63,8 @@ export interface BuildChatPayloadInput {
     appPrompt?: {
         rules: string;
         scene: string;
+        /** A live observation follows the last real exchange, without adding a fictitious chat turn. */
+        observation?: { automatic: boolean; cachedVision: boolean };
         messages?: Array<{role: 'user' | 'assistant'; content: string}>;
         /** A live companion can recall while its first reply is being generated.
          * Resolve the planned utterance AFTER recall, BEFORE worldbook scanning/depth placement. */
@@ -274,11 +277,13 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         ? input.recentMsgsHint.filter(message => visibleIds.has(message.id))
         : selectedHistory;
     const stickerVision = input.recallEntryPoint === 'chat_app' && char.stickerVision === true;
-    const useVisionDescriptions = input.visionApiConfig?.enabled === true;
+    const materializeVision = input.visionApiConfig?.enabled === true;
+    // 借眼只允许识别本次授权的图片。历史沿用私聊已经保存的描述，不补识、不写回。
+    const useVisionDescriptions = materializeVision || !!input.appPrompt?.observation?.cachedVision;
     let historyMsgsForPrompt = selectedHistory;
     let recentMsgsHint = rawRecentMsgsHint;
 
-    if (useVisionDescriptions) {
+    if (materializeVision) {
         // historyMsgs 通常来自 DB、recentMsgsHint 通常来自 React state；按 id 合并后只识别一次，
         // 再把写回 metadata 的新快照映射回两套窗口，避免同一轮的 system/history 各跑一次识图。
         const uniqueMessages = new Map<number, Message>();
@@ -298,7 +303,7 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         const prepared = await prepare('vision',()=>materializeVisionDescriptions(
             [...uniqueMessages.values()],
             input.visionApiConfig,
-            { ...visionAppMeta, charId: char.id, charName: char.name, purpose: '识图' }, stickerVision,
+            { ...visionAppMeta, charId: char.id, charName: char.name, purpose: '识图' }, stickerVision, input.signal,
         ));
         const preparedById = new Map(prepared.map(message => [message.id, message]));
         historyMsgsForPrompt = selectedHistory.map(message => preparedById.get(message.id) || message);
@@ -378,14 +383,15 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
     // 真正要发送的历史为准，否则模型会收到特殊模式正文，却收不到「切回聊天格式」的提示。
     const returningFromMode = detectChatModeTransition(chronologicalHistory);
     // 在公共上下文管线之前准备实际历史，世界书触发和摆放共用这一份消息。
-    const { apiMessages } = ChatPrompts.buildMessageHistory(
+    const observation = input.appPrompt?.observation;
+    const { apiMessages, lastInteractionTs } = ChatPrompts.buildMessageHistory(
         historyMsgsForPrompt,
         contextLimit,
         char,
         userProfile,
         emojis,
         undefined,
-        { useVisionDescriptions, stickerVision, contextHighWaterMark, protectPendingChatTurn: true },
+        { useVisionDescriptions, stickerVision, contextHighWaterMark, protectPendingChatTurn: true, observation: !!observation },
     );
 
     // ── 8. 剥离历史里旧的双语标签（stripImages 时先压平 image_url → 纯文本占位；
@@ -410,8 +416,9 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
             scene: input.scene,
             timelyByWorker: input.timelyByWorker === true,
             includeUserLocation: isChatConversationEntry(input.recallEntryPoint),
-            // 「对方那边几点」只给隔着手机的私聊；家园手机是同一个家里拿手机聊，跟家园、彼方一样不带。
-            includeUserClock: input.recallEntryPoint === 'chat_app' && !input.homePhoneContext,
+            // 借眼和线上私聊一样隔着手机。只复用时区提示，不借此启用位置、协同文件或私聊工具。
+            includeUserClock: (input.recallEntryPoint === 'chat_app' || !!observation) && !input.homePhoneContext,
+            observation: observation ? { automatic: observation.automatic, lastInteractionTs } : undefined,
             returningFromMode: returningFromMode || undefined,
             appRules: input.appPrompt?.rules,
         },
@@ -454,7 +461,7 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         }
     }
 
-    // ── 9c. 瑞幸聊天点单模式 (角色直接调真实工具；含实时定位/会话状态 → 易变尾段) ──
+    // ── 9c. 瑞幸聊天点单模式 (角色直接调真实工具；含选定位置的名称和会话状态 → 易变尾段；坐标不进提示词，见 utils/luckinLocation.ts) ──
     const luckinChatActive = !!luckinChat?.active;
     if (luckinChatActive) {
         const block = buildLuckinChatSystemBlock(luckinChat, recentMsgsHint, userProfile?.name || '用户');
@@ -475,6 +482,15 @@ export async function buildChatRequestPayload(input: BuildChatPayloadInput): Pro
         if (block) {
             systemPrompt += block;
         }
+    }
+
+    // ── 9e. 自定义 App 供角色使用（docs/custom-apps.md「供角色使用」） ──
+    // 只给私聊：别的调用方（协同、家园、同行、桌宠、彼方、哔哔、QQ 桥）的回复不解析快捷方式标签。
+    // 清单几轮不变进稳定段，状态进易变尾段。即时对话的 Worker 不补这两块，所以不看 timelyByWorker。
+    if (input.scene === 'chat.private' && !input.appPrompt) {
+        const { shortcuts, status } = await loadCustomAppChatPrompt({ scene: 'chat.private', characterId: char.id });
+        if (shortcuts) systemPrompt += `\n\n${shortcuts}\n`;
+        if (status) volatileTail += `\n\n${status}\n`;
     }
 
     // ── 10. recency 钢印归位 + 组装 fullMessages ─────────

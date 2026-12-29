@@ -29,6 +29,8 @@ export type RecallEntryPoint =
     | 'proactive_chat'
     | 'vr_world'
     | 'world_home'
+    /** 群聊成员发言前的召回：交互式分析照做，但不写私聊的召回回执、不推进私聊的谈话状态。 */
+    | 'group_chat'
     | 'chat_payload'
     | 'direct';
 
@@ -152,7 +154,7 @@ interface SafeRuntimeConfigSnapshot {
     remoteVector: { enabled: boolean; initialized: boolean };
 }
 
-function fnv1a32Hex(input: string): string {
+export function fnv1a32Hex(input: string): string {
     let hash = 0x811c9dc5;
     for (let i = 0; i < input.length; i += 1) {
         hash ^= input.charCodeAt(i);

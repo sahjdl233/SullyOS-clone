@@ -5,6 +5,7 @@ import { openDB } from './db';
 import { isVisibleChatMessage } from './chatMessageVisibility';
 import { announceSecretNotesChanged, deleteLinkedSecretNotes } from './secretNote';
 import { getLocalMemoryPalaceHighWaterMark } from './memoryPalace/highWaterMark';
+import { isModelReply } from './customApps/chatMessage';
 
 export type RevisionMode = 'format' | 'reroll';
 export type DraftBubble = Pick<Message, 'type' | 'content' | 'metadata' | 'replyTo'>;
@@ -15,8 +16,24 @@ export interface TurnPreview {
     targetIds?: number[];
     recalledIds?: string[];
 }
-const editable = (m: Message) => isVisibleChatMessage(m) && m.role === 'assistant'
+// 自定义 App 以角色名义写的消息不是模型的一轮：它在末尾时和用户消息一样截住，本轮校准和重写都碰不到它。
+const editable = (m: Message) => isVisibleChatMessage(m) && isModelReply(m)
     && ['text', 'emoji', 'html_card'].includes(m.type);
+
+/** 「这一轮没生成出来」的说明。重新生成失败时它排在旧回复后面，不能挡住再次重新生成和校准。 */
+const isReplyFailureNotice = (m: Message) => m.role === 'system' && m.metadata?.replyFailure === true;
+
+/**
+ * 私聊末尾模型最后一轮的消息（界面上的「重新生成」要换掉的那些）。末尾是用户消息、
+ * 或自定义 App 写进来的消息时为空：后者不是模型说的，删了它重生成会把 App 写的东西当成旧回复抹掉。
+ */
+export function trailingModelReply(messages: Message[]): Message[] {
+    let end = messages.length;
+    while (end > 0 && isReplyFailureNotice(messages[end - 1])) end--;
+    let start = end;
+    while (start > 0 && isModelReply(messages[start - 1])) start--;
+    return messages.slice(start, end);
+}
 function turnKey(m: Message): string {
     const cloud = m.metadata?.activeMsg2;
     if (cloud) return String(cloud.messageId || cloud.taskUuid).replace(/_hook_\d+$/, '');
@@ -32,7 +49,7 @@ function readTail(store: IDBObjectStore, charId: string, done: (rows: Message[])
         const cursor = request.result;
         if (!cursor) { done(rows.reverse()); return; }
         const row: Message = cursor.value;
-        if (row.groupId || row.type === 'secret_note') { cursor.continue(); return; }
+        if (row.groupId || row.type === 'secret_note' || (!rows.length && isReplyFailureNotice(row))) { cursor.continue(); return; }
         const sameTurnCard = !!(row.metadata?.chatTurnId || row.metadata?.activeMsg2)
             && isVisibleChatMessage(row) && row.role !== 'user';
         if ((!editable(row) && !sameTurnCard) || (key !== undefined && key !== turnKey(row))) {
@@ -59,7 +76,7 @@ export async function loadRevisionTurn(charId: string): Promise<Message[]> {
         readTail(tx.objectStore('messages'), charId, rows => {
             if (!rows.length) { reject(new Error('当前对话末尾没有可校准的角色回复。')); return; }
             checkWaterline(tx.objectStore('assets'), charId, rows[0].id, archived => {
-                if (archived) reject(new Error('这轮回复已归档。可以在记忆修补里核对已整理的内容。'));
+                if (archived) reject(new Error('本轮回复已归档，可在记忆修补中核对已整理的内容。'));
                 else resolve(rows);
             });
         });
@@ -74,7 +91,7 @@ export async function acceptRevision(preview: TurnPreview): Promise<number[]> {
     const db = await openDB();
     const { lockMemoryForTurnRevision } = await import('./memoryPalace/pipeline');
     const release = lockMemoryForTurnRevision(charId);
-    if (!release) throw new Error('这位角色正在整理记忆，请在整理完成后重试。');
+    if (!release) throw new Error('该角色正在整理记忆，请在整理完成后重试。');
     try {
         return await commitTurn(db, preview);
     } finally { release(); }

@@ -7,7 +7,6 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { DB } from '../../utils/db';
 import { takeCustomAppRunning, type RunningCustomApp } from '../../utils/customApps/running';
 import { setCustomAppDisabled } from '../../utils/customApps/installed';
-import { packageHas } from '../../utils/iosPackage';
 import { trackCustomAppCrashNoticeShown } from '../../utils/customAppAnalytics';
 
 const CustomAppCrashNotice: React.FC<{ blocked: boolean }> = ({ blocked }) => {
@@ -19,8 +18,7 @@ const CustomAppCrashNotice: React.FC<{ blocked: boolean }> = ({ blocked }) => {
   // 挂载时立刻取走标记：等到不被别的启动弹窗挡着再取的话，用户这期间打开的 App 会写一笔新的，被误报成崩溃。
   // 取的那一刻就读下标记，之后只是等锁确认没有别的页面在跑。
   useEffect(() => {
-    // iOS 包不带自定义 App（docs/ios-package.md），跑不起来也就不会留下标记，不提示
-    if (checked.current || !packageHas('customApps')) return;
+    if (checked.current) return;
     checked.current = true;
     void takeCustomAppRunning().then((marker) => {
       if (!marker) return;
@@ -37,10 +35,10 @@ const CustomAppCrashNotice: React.FC<{ blocked: boolean }> = ({ blocked }) => {
     setCrashed(null);
     trackCustomAppCrashNoticeShown();
     void requestConfirm({
-      title: `上次「${name}」没有正常退出`,
-      message: '它可能占用了太多资源，连同页面一起崩溃了。',
+      title: `「${name}」上次未正常退出`,
+      message: '该 App 可能占用了过多资源，导致页面一同崩溃。',
       variant: installed ? 'warning' : 'info',
-      confirmText: installed ? '停用这个 App' : '知道了',
+      confirmText: installed ? '停用此 App' : '知道了',
       cancelText: installed ? '知道了' : '',
     }).then(async (confirmed) => {
       if (!confirmed || !installed) return;

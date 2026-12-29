@@ -11,7 +11,7 @@ export const ROOM_SHORTCUT_MODES = [
   { id: 'home3D', name: '拜访 3D', detail: '进入角色的 3D 家园（测试版）' },
 ] as const;
 type Entry = { id: string; name: string; detail: string; parent?: string; target?: 'characters' | 'resources' };
-const pages = (...items: [string, string, Entry['target']?][]): Entry[] => items.map(([id, name, target]) => ({ id, name, detail: target === 'characters' ? '继续选择角色' : target === 'resources' ? '继续选择具体内容' : '直接打开这个页面', target }));
+const pages = (...items: [string, string, Entry['target']?][]): Entry[] => items.map(([id, name, target]) => ({ id, name, detail: target === 'characters' ? '继续选择角色' : target === 'resources' ? '继续选择具体内容' : '直接打开此页面', target }));
 /** Only destinations with a matching App receiver belong here. No App modules are imported.
  * iOS 包不带的页面（docs/ios-package.md）不列出；已保存的这类快捷入口退回到所在 App 的首页。 */
 export const APP_SHORTCUT_ENTRIES: Partial<Record<AppID, Entry[]>> = {
@@ -19,6 +19,7 @@ export const APP_SHORTCUT_ENTRIES: Partial<Record<AppID, Entry[]>> = {
     id, name, parent: settingsParent[id as SettingsShortcutId],
     detail: Object.values(settingsParent).includes(id as SettingsShortcutId) ? '选择此面板或具体功能' : '在当前页面弹出',
   })),
+  [AppID.DesktopPet]: pages(['stage', '出勤阵容'], ['care', '照顾'], ['journal', '碎碎念手记'], ['settings', '感知设置']),
   [AppID.Character]: pages(['identity', '角色设定', 'characters'], ['memory', '记忆', 'characters'], ['impression', '印象', 'characters'], ['plates', '门牌', 'characters'], ['chibi', '手办柜', 'characters'], ['stats', '角色统计', 'characters']),
   [AppID.Date]: pages(['entry', '见面准备', 'characters'], ['settings', '见面设置', 'characters'], ['history', '见面记录', 'characters'], ['story', '剧情剧场']),
   [AppID.Call]: pages(['role-select', '通话准备', 'characters'], ['history', '通话记录']),
@@ -47,12 +48,12 @@ export type NavigationShortcut = {
   resourceId?: string;
   /** Display hint only; routing always uses the stable ID. */
   targetName?: string;
+  /** 打开后定位到这条消息；只由应用内跳转传入，不进入保存的快捷槽位。 */
+  messageId?: number;
 };
 export type ShortcutCharacter = { id: string; name: string };
 export type ShortcutWorld = { id: string; name: string };
 export type ShortcutResources = Partial<Record<AppID, readonly ShortcutWorld[]>>;
-export const normalizeShortcutSearchText = (value: string) => value.normalize('NFKC').toLocaleLowerCase().trim();
-export const shortcutSearchTerms = (query: string) => normalizeShortcutSearchText(query).split(/\s+/).filter(Boolean);
 const validId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 256;
 export function normalizeNavigationShortcut(value: unknown): NavigationShortcut | null {
   const raw: Record<string, unknown> | null = typeof value === 'string' ? { appId: value } : value && typeof value === 'object' ? value as Record<string, unknown> : null;
@@ -81,8 +82,4 @@ export function describeNavigationShortcut(shortcut: NavigationShortcut | null, 
     : shortcut.worldId || shortcut.resourceId ? shortcut.targetName || '指定内容' : '';
   const parent = getShortcutEntry(shortcut.appId, entry?.parent);
   return { name: target || mode?.name || entry?.name || app.name, detail: [app.name, parent?.name, mode?.name || entry?.name, target].filter(Boolean).filter((part, index, list) => index === 0 || part !== list[index - 1]).join(' › ') };
-}
-export function matchesShortcutSearch(text: string, query: string) {
-  const haystack = normalizeShortcutSearchText(text);
-  return shortcutSearchTerms(query).every(part => haystack.includes(part));
 }

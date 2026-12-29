@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { openDB } from './db';
 import { restoreBackupTablePages } from './backupTableRestore';
-import { openLegacyBackup, pendingBackupField, writeV2Backup } from './backupFormat';
+import { openLegacyBackup, pendingBackupField } from './backupFormat';
 import JSZip from 'jszip';
+import { writeV2Backup } from '../test/fixtures/legacyBackupWriter';
 
 async function* pages(rows: unknown[]) {
     for (let i = 0; i < rows.length; i += 300) yield rows.slice(i, i + 300);
@@ -37,6 +38,17 @@ it('repairs absent, changed and obsolete IDs but leaves equal edges and nested m
     await restoreBackupTablePages(db, table, pages([]), true, () => {});
     const count = db.transaction(table).objectStore(table).count();
     expect(await new Promise(resolve => { count.onsuccess = () => resolve(count.result); })).toBe(0);
+});
+
+it('weights verification by data instead of empty fields, including albums', async () => {
+    const zip = new JSZip();
+    const messages = Array.from({length:100}, (_,i)=>({id:i+1,content:'hello'}));
+    await writeV2Backup(zip as any, {messages, galleryImages:[{id:'g'}], memoryLinks:[], memoryNodes:[]},
+        {mode:'full', limits:{maxItems:25,maxLen:2048,hardMaxLen:8192}});
+    const progress = new Map<string,number>();
+    await openLegacyBackup(zip as any,{onVerifyRows:(name,n,total,ratio)=>{if (n===total) progress.set(name,ratio);}});
+    expect(progress.get('messages')).toBeGreaterThan(.9);
+    expect(progress.get('galleryImages')).toBe(1);
 });
 
 it('detects duplicate or decreasing IDs across ZIP shards before selecting a restore strategy', async () => {

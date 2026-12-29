@@ -12,12 +12,15 @@ import { ChatParser } from '../../../utils/chatParser';
 import { DB } from '../../../utils/db';
 import { readAssistantMessage, splitInlineThinking } from '../../../utils/assistantThinking';
 import { extractContent } from '../../../utils/safeApi';
+import { isEmptyCompletionAtOutputLimit } from '../../../utils/outputLimit';
 import { extractAppLockDirectives } from '../../../utils/appLockParse';
 import { buildAppLockTeaching } from '../../../utils/appLockPrompt';
 
 
-/** 两种排程标签的教学句（渲染后的样子），合集场景只认它们。 */
-const TAUGHT = '请单独起一行输出: `[schedule_message | YYYY-MM-DD HH:MM:SS | fixed | 消息内容]`；需要时单独输出一行 schedule_active_message({"send_at":"…"})';
+/** 两种排程标签和应用快捷方式清单的教学句（渲染后的样子），合集场景只认它们。 */
+const TAUGHT = `请单独起一行输出: \`[schedule_message | YYYY-MM-DD HH:MM:SS | fixed | 消息内容]\`；需要时单独输出一行 schedule_active_message({"send_at":"…"})
+### 应用快捷方式
+    标签：[[APP:com.example.fake:open]]`;
 
 it('排程教学句还在提示词源码里：改了措辞这里先挂，合集就不会悄悄少带排程标签', () => {
     const src = (path: string) => readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
@@ -39,6 +42,7 @@ describe('副作用场景喂给云端分类器（worker/amsg/src/classifier.ts�
         poke: 'poke', transfer: 'transfer', 'add-event': 'add_event', 'schedule-message': 'schedule_message',
         'change-schedule': 'change_schedule', music: 'music_action', news: 'news_card', life: 'life_record',
         'friend-feed': 'friend_feed_reply',
+        'app-shortcut': 'app_shortcut',
     };
 
     it.each(Object.entries(expected))('tag-%s → %s 指令', (tag, type) => {
@@ -156,6 +160,12 @@ describe('分句与思考链', () => {
         const { plan } = planResponse({ ...userTurn('嗨'), model: 'fake/thinking-only' });
         const p = plan as ReplyPlan;
         expect(extractContent({ choices: [{ message: { role: 'assistant', content: p.content, reasoning_content: p.reasoning }, finish_reason: 'stop' }] })).toBe('');
+    });
+
+    it('thinking-limit 被认成「达到输出上限且没有正文」', () => {
+        const p = planResponse({ ...userTurn('嗨'), model: 'fake/thinking-limit' }).plan as ReplyPlan;
+        const data = { choices: [{ message: { role: 'assistant', content: p.content, reasoning_content: p.reasoning }, finish_reason: p.finishReason }] };
+        expect(isEmptyCompletionAtOutputLimit(data)).toBe(true);
     });
 });
 

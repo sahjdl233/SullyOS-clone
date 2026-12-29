@@ -250,6 +250,18 @@ export const upsertMountedWorldbooks = (
     ];
 };
 
+/**
+ * 库和角色挂载在一个事务里改完之后（DB.mutateWorldbooks、DB.addWorldbookMounted），把改过的角色的挂载并进内存里的角色列表。
+ * 只换 mountedWorldbooks，别的字段用内存里那份：内存里的角色之后被整份存回库时带着新挂载，不会把它盖掉，内存里比库新的别的改动也不丢。
+ */
+export const mergeMountedWorldbooks = <T extends { id: string; mountedWorldbooks?: MountedWorldbook[] }>(
+    characters: T[],
+    changed: readonly { id: string; mountedWorldbooks?: MountedWorldbook[] }[],
+): T[] => {
+    const mounted = new Map(changed.map(char => [char.id, char.mountedWorldbooks]));
+    return characters.map(char => mounted.has(char.id) ? { ...char, mountedWorldbooks: mounted.get(char.id) } : char);
+};
+
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const keywordMatches = (
@@ -639,7 +651,7 @@ export const parseStandardWorldbook = (
     const parsed = JSON.parse(rawText);
     const { native, entries } = readWorldbookEntries(parsed);
     if (!entries || typeof entries !== 'object') {
-        throw new Error('找不到世界书条目，请选择糯米机或酒馆导出的世界书文件');
+        throw new Error('未找到世界书条目，请选择糯米机或酒馆导出的世界书文件');
     }
     const rawEntries = Object.values(entries);
 
@@ -677,6 +689,6 @@ export const parseStandardWorldbook = (
         }];
     });
 
-    if (books.length === 0) throw new Error('世界书里没有可导入的有效条目');
+    if (books.length === 0) throw new Error('世界书中没有可导入的有效条目');
     return books;
 };

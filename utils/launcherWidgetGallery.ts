@@ -10,6 +10,11 @@ import {
     type LauncherWidgetKind,
     type WidgetSize,
 } from './launcherWidgetKinds';
+import { packageHas } from './iosPackage';
+import { matchesSearch } from './textSearch';
+
+/** 组件库里列不列这种组件，能不能从组件库加到桌面。已经摆在桌面上的不受影响。 */
+export const isInWidgetGallery = (def: LauncherWidgetKind): boolean => def.inGallery !== false && (!def.feature || packageHas(def.feature));
 
 /** 组件库里的一种组件，连同它在当前方向下能选的尺寸（至少一个）。 */
 export interface GalleryWidget {
@@ -35,7 +40,7 @@ export const GALLERY_CUSTOM_NAME = '自制';
 
 /**
  * 按 App 分好组的组件库清单。
- * appNames 的先后就是 App 的先后（调用方按 INSTALLED_APPS 再接隐藏 App 的顺序传）；系统分区排最前，自制模板排最后。
+ * appNames 的先后就是 App 的先后（调用方按 INSTALLED_APPS、隐藏 App、已装的自定义 App 的顺序传）；系统分区排最前，自制模板排最后。
  * 不进组件库的、这个方向一个尺寸都没有的种类不出现；名字查不到的 App 整个跳过；没有组件的 App 不出现。
  * 同一个 App 下的组件按种类表的先后排。
  */
@@ -46,7 +51,7 @@ export function galleryApps(
 ): GalleryApp[] {
     const byApp = new Map<string, GalleryWidget[]>();
     for (const def of Object.values(kinds)) {
-        if (def.inGallery === false) continue;
+        if (!isInWidgetGallery(def)) continue;
         const sizes = widgetSizesFor(def, orientation);
         if (!sizes.length) continue;
         const list = byApp.get(def.app);
@@ -95,18 +100,15 @@ export function recommendedGalleryPages(apps: readonly GalleryApp[], count = 4):
         if (entry && has2x2(entry)) picked.push(entry);
     }
     for (const entry of all) {
-        if (!picked.includes(entry) && has2x2(entry) && entry.def.app !== WIDGET_CUSTOM_APP) picked.push(entry);
+        // 只补内置组件：自制模板和自定义 App 的组件不进推荐
+        if (!picked.includes(entry) && has2x2(entry) && entry.def.app !== WIDGET_CUSTOM_APP && !entry.def.app.startsWith('capp:')) picked.push(entry);
     }
     return picked.slice(0, count).map(({ def }) => ({ def, size: { w: 2, h: 2 } }));
 }
 
-/** 搜索：组件名、App 名、说明里出现关键词（不分大小写、全半角）的 App 行。空关键词返回全部。 */
+/** 搜索：组件名、App 名、说明里命中关键词的 App 行。空关键词返回全部。 */
 export function searchGalleryApps(apps: readonly GalleryApp[], query: string): GalleryApp[] {
-    const normalize = (text: string) => text.normalize('NFKC').toLowerCase();
-    const needle = normalize(query.trim());
-    if (!needle) return [...apps];
-    return apps.filter(app => normalize(app.name).includes(needle)
-        || app.widgets.some(({ def }) => normalize(def.name).includes(needle) || normalize(def.description).includes(needle)));
+    return apps.filter(app => matchesSearch([app.name, ...app.widgets.flatMap(({ def }) => [def.name, def.description])].join(' '), query));
 }
 
 /** 桌面一格的大小和格子间距（px）。 */
@@ -146,6 +148,25 @@ export const widgetPreviewBox = ({ w, h }: WidgetSize, m: LauncherCellMetrics): 
     const ratio = w / h;
     return { width: Math.min(slotW, slotH * ratio), height: Math.min(slotH, slotW / ratio) };
 };
+
+/** 一个 w×h 的组件占格的像素宽高：w 列 × h 行，含中间的格子间距。 */
+export const widgetSlotBox = ({ w, h }: WidgetSize, m: LauncherCellMetrics): { width: number; height: number } => ({
+    width: w * m.cellW + (w - 1) * m.colGap,
+    height: h * m.cellH + (h - 1) * m.rowGap,
+});
+
+/** 这种组件下面要不要让出一行写 App 的名字：只有自定义 App 自带的组件（种类 `capp:` 开头）要。内置组件和自制模板不加。 */
+export const widgetReservesCaption = (kind: string): boolean => kind.startsWith('capp:');
+
+/**
+ * 自定义 App 组件本体的像素宽高：从占格顶上到最后一行图标的底边（最后一行只占图标那么高，下面留给名字），
+ * 宽按 w:h 取、不超过占格宽。和 Launcher.tsx 里 `[data-widget-kind^="capp:"]` 那条样式的算法一致。iconPx 是图标边长（utils/appIconMetrics.ts）。
+ */
+export function appWidgetBodyBox(size: WidgetSize, m: LauncherCellMetrics, iconPx: number): { width: number; height: number } {
+    const slot = widgetSlotBox(size, m);
+    const height = slot.height - m.cellH + iconPx;
+    return { width: Math.min(slot.width, height * size.w / size.h), height };
+}
 
 /** 放进 maxWidth × maxHeight 要缩多少；放得下就不放大（1）。 */
 export function fitScale(box: { width: number; height: number }, maxWidth: number, maxHeight: number): number {

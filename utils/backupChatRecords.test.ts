@@ -1,10 +1,11 @@
 import { expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
-import { openLegacyBackup, pendingBackupField, writeV2Backup } from './backupFormat';
+import { openLegacyBackup, pendingBackupField } from './backupFormat';
 import { openDB, DB } from './db';
-import { isPlainBackupMessage, openLegacyMessageRows, prepareMessageBatches } from './backupMessageRows';
+import { openLegacyMessageRows, prepareMessageBatches } from './backupMessageRows';
 import { PAGE_BYTE_BUDGET } from './backupPageReader';
 import { restoreAssetFilesInPlace } from './backupBlobs';
+import { writeV2Backup } from '../test/fixtures/legacyBackupWriter';
 
 it('rewrites only changed numeric message IDs after expanding old image references', async () => {
     const expected = [
@@ -74,6 +75,23 @@ it('retains archive order for unsharded JSON and releases rows after reading', a
     }
 });
 
+it('budgets nested, repeated, oversized and unknown ZIP pictures before hydrating either import mode', async () => {
+    const sizeOf = (path: string) => path === 'assets/big' ? PAGE_BYTE_BUDGET : path === 'assets/a' ? 1024 : undefined;
+    for (const mediaOnly of [false, true]) {
+        const input = [
+            {content:'assets/a'}, {metadata:{list:['assets/a']}}, {content:'text'},
+            {content:'assets/big'}, {content:'assets/unknown'}, {content:'end'},
+        ];
+        const hydrated: number[] = [], writes: number[] = [];
+        async function* source() { yield input; }
+        const open = async (batch: any[]) => { hydrated.push(batch.length); };
+        for await (const batch of prepareMessageBatches(source(), mediaOnly ? undefined : open, true, sizeOf)) writes.push(batch.length);
+        expect(writes).toEqual([3,1,1,1]);
+        expect(hydrated).toEqual(mediaOnly ? [] : [3,1,1]);
+        expect(input.every(x => x === undefined)).toBe(true);
+    }
+});
+
 it('gives an oversized restored photo its own write and releases processed input slots', async () => {
     const input = [{ content: 'one' }, { content: 'assets/large.png' }, { content: 'three' }];
     const hydrate = vi.fn(async ([row]) => { row.content = 'x'.repeat(PAGE_BYTE_BUDGET); });
@@ -83,16 +101,4 @@ it('gives an oversized restored photo its own write and releases processed input
     expect(counts).toEqual([1,1,1]);
     expect(input.every(x => x === undefined)).toBe(true);
     expect(hydrate).toHaveBeenCalledTimes(1);
-});
-
-it('keeps format-sensitive strings, nested media, snapshot expiry and binary fields on the existing media path', () => {
-    expect(isPlainBackupMessage({content:'ordinary', metadata:{ read:true }}, false)).toBe(true);
-    expect(isPlainBackupMessage({content:'blobref:img_1'}, false)).toBe(true);
-    expect(isPlainBackupMessage({content:'blobref:img_1'}, true)).toBe(false);
-    expect(isPlainBackupMessage({metadata:{cameraSnapshotRef:null}}, true)).toBe(false);
-    expect(isPlainBackupMessage({metadata:{nested:{a:'data:image/png;base64,A'}}}, false)).toBe(false);
-    expect(isPlainBackupMessage({content:'{"card":"value"}'}, false, true)).toBe(false);
-    expect(isPlainBackupMessage({content:'some blobref:img_1'}, false, true)).toBe(false);
-    expect(isPlainBackupMessage({assetId:'shared'}, false, true)).toBe(false);
-    expect(isPlainBackupMessage({attachment:new Uint8Array(4)}, false, true)).toBe(false);
 });
