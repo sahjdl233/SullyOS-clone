@@ -42,7 +42,7 @@
 
 聊天库顶部由导航栏统一消费安全区，外层不重复留白；详情与草稿编辑器使用 visual viewport 高度及上下安全区，输入文字至少 16px，避免 iOS 聚焦缩放。
 
-聊天「＋」→「聊天装扮」统一布局、气泡、背景、声音和进阶 CSS（原白框）。群聊加号同样只有一个「聊天装扮」，打开同一外壳的面板，有布局、声音、白框三个分类和「看效果」：白框和声音写到本群、叠加在全局之上；布局页用同一个 `ChatLayoutSettings`，改的是全局默认，因为群没有自己的布局字段。气泡、背景、心象按角色存，群里不提供，见 [`group-chat.md`](./group-chat.md#群聊装扮布局与看效果)。旧 `chrome-css`、`fine-tune`、`chrome-sound` action 保持兼容。面板支持角色专属 / 全局默认、背景透明度和完整聊天预览。
+聊天「＋」→「聊天装扮」统一布局、气泡、背景、声音和进阶 CSS（原白框）。群聊加号同样只有一个「聊天装扮」，打开同一外壳的面板，有布局、声音、白框三个分类和「看效果」：白框和声音写到本群、叠加在全局之上；布局页用同一个 `ChatLayoutSettings`，改的是全局默认，因为群没有自己的布局字段。气泡、背景、心象按角色存，群里不提供，见 [`group-chat.md`](./group-chat.md#群聊装扮布局与看效果)。面板支持角色专属 / 全局默认、背景透明度和完整聊天预览。
 
 私聊停在最新消息后，从消息区底部向上再拉一次可打开角色名片。单指净上移须达到消息区高度的 18%（96–128 CSS px），明显斜划、回拉、选择消息、从历史滚到底的同一次触摸均不触发。
 
@@ -79,14 +79,12 @@
 ## 回归入口
 
 - `utils/chatDecoration.test.ts`：白名单、有效快照、文件识别、分享 PNG、缺失素材、选择性应用、声音/CSS 保留、全局/角色隔离。
-- `scripts/test-chat-decoration-consolidation.mjs`：两个入口的首次公告、确认后持久化、旧入口移除、搬迁控件与作用范围。
+- `scripts/test-chat-decoration-consolidation.mjs`：旧入口移除、加号功能分页与滑动、搬迁控件与作用范围。
 - `scripts/test-chat-decoration.mjs`：原装扮控件、声音绑定、背景、完整预览与真实 Chat 入口。
 - `scripts/test-chat-decoration-presets.mjs`：导入确认、部分应用、取消、普通图片用途、导出再导入、预设重开、错误版本、真实角色落库与刷新。
 - `test/fixtures/chat-decoration.html`：可交互展示；角色修改是页面临时状态，本地预设使用此测试来源的 IndexedDB。
 
 外观 App 已移除「聊天界面」分类；原布局控件（含内置布局、在线状态、头像频率、表情包尺寸、输入栏）移入装扮「布局」，聊天设置的背景上传也移入「背景」。加号保留一个「聊天装扮」入口。
-
-外观 App 和 ChatApp 首次进入各显示一次本轮公告（无需先找到装扮入口），点击「知道了」或 Escape 后，分别存入本地 `sully-chat-decoration-announcement-v1:appearance/chat`。不改动美化数据；存储不可写时仅在当前会话记住。
 
 CSS 编辑器的旧预设及分享格式不迁移。CSS 分类保留 body portal 的 `#sully-safe-reset`，标注还原角色或全局；收起面板时也能还原。全局编辑在聊天装扮中切换「全局默认」；角色切换处的气泡快捷入口继续可用。
 
@@ -117,7 +115,7 @@ CSS 编辑器的旧预设及分享格式不迁移。CSS 分类保留 body portal
 
 自定义 App 写进私聊的消息，入口登记了 `openButton` 时，消息下方有一颗「打开」加 App 名字的小按钮 `.sully-chat-app-open`（规则见 [`custom-apps.md`](./custom-apps.md) 的「写入」）。和工具记录胶囊同一套写法：放在气泡列的正常文档流里、卡片外面，`.sully-chat-card` 和卡面的选择器碰不到它；自带浅底和主题色字，深浅色白框下都看得清；多选时不画。它是界面按钮，不是正文，不进复制、上下文和导出。
 
-已确认过旧版 `v1:decoration` 公告的用户不会重复弹出。装扮面板本身不再挂公告。聊天加号功能按单一顺序列表每页 8 项自动分页，第二页补入相册；各页固定两行，避免第三页内容少导致面板和翻页圆点跳动。
+私聊加号功能按用户排序每页 8 项自动分页，未整理和装扮预览使用默认顺序；各页固定两行，避免第三页内容少导致面板和翻页圆点跳动。
 
 ## 白框统一契约（2026-09）
 
@@ -197,7 +195,7 @@ HTML 卡片仍在独立 iframe 沙盒中；白框控制其外层和排版，不�
 | 心象 | `.sully-psyche-subtitle`、`-status`、`-parallel`、`-parallel-pair`、`-parallel-original`、`-parallel-translation`、`-translation-tools`、`-view-switch`、`-translation-error`、`-actions-button` |
 | 心象操作菜单 | `.sully-psyche-actions`、`-actions-title`、`-actions-item`、`-actions-cancel` |
 
-加号功能按钮的 `data-chat-action` 标明是哪个功能，取值登记在 `utils/chatWhitebox.ts` 的 `CHAT_ACTIONS`，私聊和群聊共用，例如 `.sully-chat-action[data-chat-action="transfer"]`。「发语音」另带 `.sully-chat-action-voice`。
+加号功能按钮的 `data-chat-action` 标明是哪个功能，排序后请按功能编号定位，按页码或位置写的样式会随位置变化。取值登记在 `utils/chatActions.ts` 的 `CHAT_ACTIONS`，私聊和群聊共用，例如 `.sully-chat-action[data-chat-action="transfer"]`。「发语音」另带 `.sully-chat-action-voice`。
 
 心象操作菜单挂在 `body` 下的弹窗里，选择器写 `.sully-psyche-actions-item`，前面不加 `.sully-chat-root` 或 `.sully-psyche`。
 
@@ -314,6 +312,8 @@ HTML 卡片仍在独立 iframe 沙盒中；白框控制其外层和排版，不�
 
 内置白框「星轨 · 深空」「星轨 · 雾紫」「银晕」「黑猫织雪」在聊天装扮的全部/白框分类和「我的搭配」选择器中展示。入口由 `utils/builtinWhitebox.ts` 注册，使用本地静态素材，应用沿用角色选择确认流程。「银晕」的布局与配色在 `presets/chat/silver-halo.ts`，它合并同目录下的 `silver-halo.css` 和 `silver-halo-spacing.css` 供预览、安装和导出。图标下的淡星影只作用于加号功能页，发起转账的独立表单通过 `.sully-chat-transfer-compose` 定向适配。
 
+黑猫织雪仅在显示时将两张原版 SVG 气泡边框缓存为三倍像素位图，同步放大切片坐标。原图或切片不匹配、解码失败时沿用原样。保存、分享及编辑继续使用 SVG。只有动画重置声明的样式无需注册逐行的动画监听。
+
 「黑猫织雪」的布局和配色在 `presets/chat/snow-knit/index.ts`。同目录 `knit.css` 通过相对路径引用手绘 SVG，装扮加载时将图案内嵌到 CSS，预览、角色安装、单独更换背景和导出都走现有白框流程。围巾猫、蕾丝心垫和毛线团随壁纸撤换。顶栏用心形蒙版裁切头像，在线圆点跟随头像右下角。自定义状态和群聊人数保留原文。名字行沿用聊天备注开关，下面的情绪行超宽时显示省略号。聊天顶栏和输入栏共用带蝴蝶结的雪边。雪人的对话框显示实际 Token 数。生成星星和停止方形根据 `.sully-chat-trigger[data-icon]` 切换。加号与纸飞机使用 `tools.svg` 的左右两半，切换到底部生成或停止时保留操作提示。菜单的小配件共用 `charms.svg`，每格 80 × 80，四列五行，按功能定位。
 
 左右气泡分别使用 `cloud.svg` 和 `blush.svg`，用 `border-image` 九切片保留雪团边缘和小雪点。图案仅用于 `.sully-bubble-tail-visible`。隐藏尾巴、单独替换气泡或素材尚未载入时，文字和底色仍需成对匹配。
@@ -332,7 +332,7 @@ HTML 卡片仍在独立 iframe 沙盒中；白框控制其外层和排版，不�
 
 星轨深空和雾紫把输入焦点画在包住文字区与表情按钮的整圈圆角边框上。文字区内部保留光标，按钮键盘导航继续显示自己的焦点轮廓。显示旧版星轨时，原位替换对应的内置焦点规则，保留其后的个人覆盖。
 
-- `.sully-chat-root` 仅包裹聊天舞台本身（顶栏、消息流、底部输入区／加号与表情面板，以及舞台内直出的转账详情弹层 `.sully-chat-transfer-overlay` / `.sully-chat-transfer-dialog`、日程变更卡 `.sully-schedule-change`）。设置弹窗（如心象设置）、装扮工坊与自由搭配面板、小程序（瑞幸／麦当劳）、全屏语音／图片预览、消息内展开的全屏转发／520 信纸弹层及全局确认弹窗均挂载或 Portal 到 `.sully-chat-root` 之外，独立聊天页外层带 `text-slate-900`（家园小手机 `homePhone` 模式除外，保留小手机自身配色与 `.home-phone .fixed` 高度约束），使深色白框的文字配色仅作用于聊天舞台，不向通用弹窗或表单继承。
+- `.sully-chat-root` 仅包裹聊天舞台本身（顶栏、消息流、底部输入区／加号与表情面板，以及舞台内直出的转账详情弹层 `.sully-chat-transfer-overlay` / `.sully-chat-transfer-dialog`、日程变更卡 `.sully-schedule-change`）。设置弹窗（如心象设置）、装扮工坊与自由搭配面板、麦当劳小程序、瑞幸定位与帮助弹窗、全屏语音／图片预览、消息内展开的全屏转发／520 信纸弹层及全局确认弹窗均挂载或 Portal 到 `.sully-chat-root` 之外，独立聊天页外层带 `text-slate-900`（家园小手机 `homePhone` 模式除外，保留小手机自身配色与 `.home-phone .fixed` 高度约束），使深色白框的文字配色仅作用于聊天舞台，不向通用弹窗或表单继承。
 - Tailwind Preflight 为 `input`、`textarea`、`select` 设置 `color: inherit`：浅色背景上的输入框与下拉框需要显式声明文字色与占位符色（如 `text-slate-800 placeholder:text-slate-400`；聊天默认浅色输入栏将 `text-slate-800` 放在 `.sully-chat-inputbar` 外壳上，兼顾防顶层白字继承与白框对输入栏的继承覆盖），深色底上的原生 `<select>` 与 `<input type="date">`／`<input type="time">` 声明 `[color-scheme:dark]` 并用 `[&_option]` 覆盖含 `<optgroup>` 在内的选项配色，避免 Windows / Chromium 原生弹出列表出现白底浅字。
 - 内置白框的通用面板／卡片覆盖使用零权重的 `:not(:where(...))` 排除语义功能元素，避免抬高选择器权重压过后续状态规则：颜色色板点（`.sully-chat-swatch-dot`）、未读或状态角标点（`.sully-chat-badge-dot`）、分页指示点（`.sully-chat-page-dot`）、可扫描二维码白底区（`.sully-chat-qr-surface`）、进度条填充（`.sully-chat-meter-fill`），以及自带独立视觉设计的七夕活动卡（`[data-card-variant="qixi_event_card"]`）与 520 典藏卡（`[data-card-variant="like520_card"]`）。时光契约卡片的外层是 `.sully-chat-contract-card[data-card-kind="contract_card"]`，四套信笺主题直接应用在票根上。回归守卫见 `utils/__tests__/themeContrastInheritance.test.ts`。
 

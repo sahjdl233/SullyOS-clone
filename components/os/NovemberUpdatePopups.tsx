@@ -5,12 +5,11 @@ import { useLocalBackHandler } from '../../hooks/useLocalBackHandler';
 import { AMSG_RECENT_UPDATE_KEY, HELP_STICKERS_UPDATE_KEY, SULLY_SUPPORT_NOTICE_KEY } from '../../utils/novemberNotices';
 import { SULLY_HELP_DESK_AVATAR } from '../../utils/sullyIdentity';
 import { trackEvent } from '../../utils/analytics';
-import { shouldOfferRelayNotice } from './RelayUpdatePopup';
-import receiptCat from '../../assets/sully-support/receipts/cat.webp';
+import { classifyWebDeployment } from '../../utils/deploymentSource';
+import nightTrain from '../../assets/sully-support/receipts/rail-clock-front.webp';
 import silverHaloPreview from '../../assets/presets/silver-halo-preview.webp';
 import './NovemberUpdatePopups.css';
-import NovemberJournal from '../settings/receipts/NovemberJournal';
-import { NovemberWorkStats } from './NovemberWorkStats';
+import { SupportWorkStats } from './SupportWorkStats';
 import './SupportSafeDialog.css';
 
 type NoticeActions = { onDone: () => void; onVisit: () => void };
@@ -97,6 +96,12 @@ export function HelpStickersUpdatePopup({ onDone, onVisit }: NoticeActions) {
     </NovemberNotice>;
 }
 
+/**
+ * 二改网页用不了官方中转（见 docs/amsg2-relay.md「只给官方渠道用」），就别给它们推这条。
+ * shortcut: 只按网址同步判断，APK 一律当官方；重签的二改 APK 也会看到，设置里的开关照样拦着
+ */
+export const shouldOfferRelayNotice = (href: string): boolean => classifyWebDeployment(href) !== 'unofficial';
+
 export function AmsgRecentUpdatePopup(props: NoticeActions) {
     const showRelay = typeof location === 'undefined' || shouldOfferRelayNotice(location.href);
     return <NovemberNotice {...props} noticeKey={AMSG_RECENT_UPDATE_KEY} eyebrow="SULLYOS · 近期更新" title="最近的主动消息更新" visitLabel="去主动消息设置">
@@ -129,15 +134,15 @@ export function AmsgRecentUpdatePopup(props: NoticeActions) {
 }
 
 export function SullySupportNotice({ onDone, onVisit, onDonate }: NoticeActions & { onDonate: () => void }) {
-    return <NovemberNotice support noticeKey={SULLY_SUPPORT_NOTICE_KEY} eyebrow="SULLYOS / NOV. 2026"
+    return <NovemberNotice support noticeKey={SULLY_SUPPORT_NOTICE_KEY} eyebrow="SULLYOS  /  2026.12　打赏纪念"
         onShown={() => trackEvent('打赏报告提醒', { 操作: '展示' })}
-        title="11月打赏报告已出，快来看看吧！" visitLabel="查看感谢名单"
+        title="下一站，明年" visitLabel="查看感谢名单"
         onDone={() => { trackEvent('打赏报告提醒', { 操作: '关闭' }); onDone(); }}
         onVisit={() => { trackEvent('打赏报告提醒', { 操作: '查看名单' }); onVisit(); }}
         secondary={{ label: '我要打赏', action: () => { trackEvent('打赏报告提醒', { 操作: '我要打赏' }); onDonate(); } }}>
-        <div className="november-receipt-art"><div><i>Feeding Receipt</i><p>猫儿的十一月成绩单</p></div><img src={receiptCat} alt="抱着爱心的 Sully 黑猫" /></div>
-        <NovemberWorkStats />
-        <NovemberJournal />
-        <p>投喂过猫儿的你，来领一张和角色的合影小票吧。第一次来，也欢迎翻翻我们的十一月。如果糯米机刚好陪过你一程，你愿意给的小鱼干，会用在它接下来的更新和维护上。♥</p>
+        <div className="winter-rail-art"><img src={nightTrain} alt="借一分钟，猫儿坐在跨年钟前，等你上车" /></div>
+        <SupportWorkStats month="202612" />
+        <p>十二月的最后一分钟，猫儿想留给你。谢谢你送来的小鱼干，也谢谢你陪我走到这一站。</p>
+        <p>12 月打赏感谢名单已经到站。长按自己的署名，领一张夜行车票吧。11 月投喂过的你，也可以从往期名单上车。</p>
     </NovemberNotice>;
 }

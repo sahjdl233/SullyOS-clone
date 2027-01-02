@@ -1,13 +1,12 @@
 {
   "schemaVersion": 1,
-  "versionCode": 30552,
-  "versionName": "3.5.52",
-  "apkUrl": "https://github.com/qegj567-cloud/SullyOS/releases/download/android-v3.5.52/SullyOS-Android-v3.5.52.apk",
-  "sha256": "0c8a31232ae5afcb1d241e61a6b93ddb5b2321144740f4f1088dafce4915f7c4",
-  "sizeBytes": 135991422,
-  "publishedAt": "2026-12-28T01:46:45Z",
+  "versionCode": 30555,
+  "versionName": "3.5.55",
+  "apkUrl": "https://github.com/qegj567-cloud/SullyOS/releases/download/android-v3.5.55/SullyOS-Android-v3.5.55.apk",
+  "sha256": "38aaad1408b648fbee0ac0a26bf2301a2b9bd96ad8f5a54e904456df4db6452a",
+  "sizeBytes": 137857955,
   "releaseNotes": [
-    "梦的失物招领会记住初次生成时的画面、分镜和拼贴，重看时沿用原来的呈现。旧梦也会根据原文保留固定画面。",
-    "修复梦境背景闪烁，减少翻页时的重复绘制。保留安卓局部样式更新、聊天气泡和表情缩略图复用等渲染优化。"
+    "同步正式通道 c584d2822 和金丝雀通道 c584d2822。",
+    "保留安卓渲染优化与备份写入校验，可直接覆盖安装上一版。"
   ]
 }

@@ -83,8 +83,7 @@ export function createExtraMotion(layerPainter, tone, hideFace = false, hideEffe
     function sparks(cx, cy, ang, u, col) {
       if (u <= 0 || u >= 1) return;
       for (let i = -1; i < 2; i++) {
-        const rad = ((ang + i * 32) * Math.PI) / 180,
-          r = 10 + u * 31;
+        const r = 10 + u * 31;
         around(0, 0, ang + i * 32, cx, cy, () => {
           c.beginPath();
           c.lineWidth = 6 * sin(Math.PI * u);
@@ -351,7 +350,7 @@ export function createExtraMotion(layerPainter, tone, hideFace = false, hideEffe
     // Rotate the whole cut-out about the bottom of the shirt; the door and grips stay fixed.
     function portrait() {
       head(() => {
-        paint(['hatBack', 'back2', 'back1']);
+        paint(['hatBack', 'back2', 'clothesTail', 'back1', 'clothesCrown']);
         pos('tuft', 0, 0, tilt * -0.55 + 4 * sway, 196, 52);
       });
       if (s === 0) paint(['coatBack', 'torso']);
@@ -394,7 +393,9 @@ export function createExtraMotion(layerPainter, tone, hideFace = false, hideEffe
       head(() => {
         paint('skin');
         if (!hideFace) expression();
+        paint(['clothesEyes', 'clothesNose']);
         paint('earhair');
+        paint('clothesSide');
         const fringe = native ? 2 : [1, 4, 11, 19].includes(s) ? 19 : 13;
         pos(
           'fronthair',
@@ -404,6 +405,7 @@ export function createExtraMotion(layerPainter, tone, hideFace = false, hideEffe
           196,
           137,
         );
+        paint('clothesFringe');
         paint('faceWear');
         if (s === 6) pos('hat', -0.5 * turn, 0, 0.8 * cos((t - 0.2) * Math.PI * 7) * action, 196, 100);
         else paint('hat');

@@ -122,7 +122,7 @@ export function testCompanionStt(config: CompanionSttConfig, signal: AbortSignal
       settled = true; clearTimeout(timer); signal.removeEventListener('abort', cancel); stop?.();
       if (error) reject(error); else resolve({ summary: '已收到最终识别文字', detail: text });
     };
-    const cancel = () => finish(signal.reason ?? new DOMException('已取消', 'AbortError'));
+    const cancel = () => finish(signal.reason);
     const timer = setTimeout(() => finish(new Error('30 秒内未得到确认文字；请检查麦克风输入、权限或识别服务后重试')), 30_000);
     signal.addEventListener('abort', cancel, { once: true });
     publish();
@@ -130,7 +130,7 @@ export function testCompanionStt(config: CompanionSttConfig, signal: AbortSignal
       speech: () => {}, partial: text => { if (text) publish(`临时识别：${text}`); },
       final: (text, tones) => {
         if (!text.trim()) return;
-        const tone = tones?.map(item => speechEmotionNames[item.emotion]).join(' → ') || '本句未返回标签';
+        const tone = tones?.map(item => speechEmotionNames[item.emotion as keyof typeof speechEmotionNames]).join(' → ') || '本句未返回标签';
         finish(undefined, config.provider === 'doubao' ? `${text.trim()}\n豆包估计的语气：${tone}` : text.trim());
       },
       error: message => finish(new Error(message)),

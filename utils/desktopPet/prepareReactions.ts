@@ -44,7 +44,7 @@ function clearLayer(layer: CanvasRenderingContext2D, target: HTMLCanvasElement) 
   layer.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
 }
 
-export async function prepareReactions(project: Project, sully: boolean, signal: AbortSignal) {
+export async function prepareReactions(project: Project, signal: AbortSignal) {
   signal.throwIfAborted();
   const hidden = new Set(hiddenFeatures(project));
   const skip = new Set([...hidden].flatMap(key=>featureLayers[key]));
@@ -53,16 +53,7 @@ export async function prepareReactions(project: Project, sully: boolean, signal:
   signal.throwIfAborted();
   const { sources, tone, eyeColors, browColors, eyesOverHair, browsOverHair, wearingSleepCap } = await runtime.stickerLayers(project);
   signal.throwIfAborted();
-  if (sully) {
-    const { default: exclusive } = await import('./sullyReactions.json');
-    delete sources.eyes;
-    delete sources.throughEyes;
-    Object.assign(sources, exclusive);
-  }
-  // Some original sticker packs supply separate eye and mouth images.
-  // Keep their hair layers and the user's face accessories.
   for (const key of skip) delete sources[key];
-  signal.throwIfAborted();
   const images: Record<string, HTMLImageElement> = {};
   const layers = Object.entries(sources);
   for (let i = 0; i < layers.length; i += 3) {
@@ -74,7 +65,7 @@ export async function prepareReactions(project: Project, sully: boolean, signal:
     );
   }
   signal.throwIfAborted();
-  const drawPart = prepareDrawing(tone, sully ? ['#b56bae', '#b56bae'] : eyeColors, browColors, hidden);
+  const drawPart = prepareDrawing(tone, eyeColors, browColors, hidden);
   // v19 added the brow layer and lets the eyes show through side locks too.
   // Reuse the scratch canvases across frames and both sticker sizes.
   const throughHair = eyesOverHair && (images.fronthair || (browsOverHair && images.earhair));
@@ -89,6 +80,7 @@ export async function prepareReactions(project: Project, sully: boolean, signal:
         if (skip.has(String(k))) continue;
         const img = images[k];
         if (!img) {
+          if (String(k).startsWith('clothes')) continue;
           drawPart(c, String(k));
           continue;
         }
@@ -97,7 +89,9 @@ export async function prepareReactions(project: Project, sully: boolean, signal:
         // The two moving layers are consecutive. Paint each SVG just once,
         // then use the same bitmap for both the visible hair and its mask.
         if (captured && locks && combineHair && hair === undefined) hair = document.createElement('canvas').getContext('2d');
-        const combined = captured && hairPart && hair;
+        // A custom accessory between the locks and fringe must follow the
+        // locks in the combined layer, even while the eyes are showing through.
+        const combined = captured && (hairPart || k === 'clothesSide') && hair;
         if (combined) {
           if (locks) clearLayer(combined, c.canvas);
           combined.save();
@@ -105,7 +99,7 @@ export async function prepareReactions(project: Project, sully: boolean, signal:
           if (locks) clipPortrait(combined);
           combined.drawImage(img, -60, -60, 520, 520);
           combined.restore();
-          if (locks) continue;
+          if (locks || k === 'clothesSide') continue;
         }
         c.save();
         if (combined) {

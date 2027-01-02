@@ -1,6 +1,7 @@
+import { noteTimelineWrite } from './memoryPalace/checkQueue';
 import type {CharacterProfile, Message} from '../types';
 import {assignHomeTurns} from './homeTurns';
-import {assignHomeContextSegments,homeSegmentMessages as homeTurnMessages} from './homeContextSegments';
+import {assignHomeContextSegments,homeSegmentMessages} from './homeContextSegments';
 import {homeRecords} from './homeRecords';
 import {deleteLinkedSecretNotes, announceSecretNotesChanged, HOME_HISTORY_COMMITTED} from './secretNote';
 import {isSharedHomeRecord,preserveHomeSharedIdentity} from './homeSharedEvents';
@@ -34,12 +35,12 @@ export function persistCharacterWithHomeMessages(db:IDBDatabase,input:CharacterP
    syncHomeSharedMessages(tx,id,oldRecords,records,inserted,(charId,notes)=>{
     changedCharacters.add(charId);if(notes)changedNotes.add(charId);
    });
-   const turns=homeTurnMessages(id,records.filter(record=>!isSharedHomeRecord(record)));
+   const turns=homeSegmentMessages(id,records.filter(record=>!isSharedHomeRecord(record)));
    const pending=new Map(turns.map(turn=>[turn.metadata.homeTurnId as string,turn]));
    const insert=(turn:typeof turns[number])=>{const add=messages.add(turn);add.onsuccess=()=>inserted(tx,id,add.result as number);};
    if(previous?.homeContextBridgeVersion===3){
     // Normal writes touch only changed turns. No history scan on each local action.
-    const before=new Map(homeTurnMessages(id,assignHomeTurns(oldRecords.filter(record=>!isSharedHomeRecord(record)))).map(turn=>[turn.metadata.homeTurnId as string,turn]));
+    const before=new Map(homeSegmentMessages(id,assignHomeTurns(oldRecords.filter(record=>!isSharedHomeRecord(record)))).map(turn=>[turn.metadata.homeTurnId as string,turn]));
     for(const key of new Set([...before.keys(),...pending.keys()])){
      const next=pending.get(key);if(JSON.stringify(before.get(key))===JSON.stringify(next))continue;
      const lookup=messages.index('charId_homeTurn').openCursor(IDBKeyRange.only([id,key]));let found=false;
@@ -80,6 +81,7 @@ export function persistCharacterWithHomeMessages(db:IDBDatabase,input:CharacterP
    };
   };
   tx.oncomplete=()=>{
+   if(typeof input!=='string')for(const charId of firstInserted.keys())noteTimelineWrite(charId);
    if(notesChanged)changedNotes.add(id);
    for(const charId of changedNotes)announceSecretNotesChanged(charId);
    for(const charId of changedCharacters)if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent(HOME_HISTORY_COMMITTED,{detail:{charId}}));

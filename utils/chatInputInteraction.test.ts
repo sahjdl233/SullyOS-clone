@@ -57,6 +57,37 @@ afterEach(() => {
 });
 
 describe('private chat input controls', () => {
+    it('long presses without activating, swaps across pages and keeps the default preview order', () => {
+        vi.useFakeTimers();
+        try {
+            renderInput({showPanel:'actions', onToggleVoice:vi.fn()});
+            const button = (id:string) => container.querySelector<HTMLButtonElement>('[data-chat-action="'+id+'"]')!;
+            const start = () => {
+                const item = button('settings');
+                pointerdown(item);
+                act(() => { vi.advanceTimersByTime(490); });
+                act(() => { item.dispatchEvent(new MouseEvent('pointerup',{bubbles:true})); item.click(); });
+                expect(props.onPanelAction).not.toHaveBeenCalled();
+            };
+            start();
+            tap(container.querySelector('[aria-label="第 3 页"]')!);
+            tap(button('voice'));
+            expect(props.onToggleVoice).not.toHaveBeenCalled();
+            const control = (text:string) => [...container.querySelectorAll('button')].find(b=>b.textContent===text)!;
+            tap(control('取消'));
+            expect(loadChatInputPreferences().actionOrders).toBeUndefined();
+            tap(container.querySelector('[aria-label="第 1 页"]')!);
+            start();
+            tap(container.querySelector('[aria-label="第 3 页"]')!);
+            tap(button('voice'));
+            tap(control('完成'));
+            expect(loadChatInputPreferences().actionOrders?.private?.slice(0,8)).toContain('voice');
+            renderInput({showPanel:'none'});
+            renderInput({showPanel:'actions',previewActionsPage:0});
+            expect(button('voice').closest('[role=group]')?.getAttribute('aria-label')).toBe('聊天功能第 3 页');
+        } finally { vi.useRealTimers(); }
+    });
+
     it('keeps focus and typing in the composer and sends the current draft without redrawing the conversation', () => {
         let renders = 0;
         let latest!: ChatDraft;
@@ -396,7 +427,7 @@ describe('private chat input controls', () => {
         const show = (hideBuffs = false, id = 'first') => act(() => root.render(React.createElement(ChatHeader, {
             activeCharacter: { id, name: '小雪', description: '雪团子', chatShowRemark: true, avatar: '', activeBuffs },
             selectionMode: false, selectedCount: 0, onCancelSelection: vi.fn(),
-            isTyping: false, isSummarizing: false, lastTokenUsage: 1234, hideBuffs,
+            lastTokenUsage:1234, hideBuffs,
             onClose: vi.fn(), onTriggerAI: vi.fn(), onShowCharsPanel: switchChat,
         })));
         show();
@@ -440,7 +471,7 @@ describe('private chat input controls', () => {
             act(() => root.render(React.createElement(ChatHeader, {
                 activeCharacter: { id: 'test', name: 'Test', avatar: '', activeBuffs },
                 selectionMode: false, selectedCount: 0, onCancelSelection: vi.fn(),
-                isTyping: false, isSummarizing: false, lastTokenUsage: null,
+                lastTokenUsage:null,
                 onClose: vi.fn(), onTriggerAI: vi.fn(), onShowCharsPanel: vi.fn(),
             })));
             const list = container.querySelector<HTMLElement>('.sully-chat-buffs > div')!;
@@ -465,7 +496,7 @@ describe('private chat input controls', () => {
         const headerProps: React.ComponentProps<typeof ChatHeader> = {
             activeCharacter: { id: 'test', name: 'Test', avatar: '' },
             selectionMode: false, selectedCount: 0, onCancelSelection: vi.fn(),
-            isTyping: false, isSummarizing: false, lastTokenUsage: null,
+            lastTokenUsage:null,
             onClose: vi.fn(), onTriggerAI: vi.fn(), onShowCharsPanel: vi.fn(),
         };
         for (const headerAlign of ['left', 'center'] as const) {
